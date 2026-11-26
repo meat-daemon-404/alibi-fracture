@@ -79,6 +79,78 @@ export function validateMemoryIsolation(
   return { passed: leakedTerms.length === 0, leakedTerms };
 }
 
+/**
+ * Context-aware Anti-Repetition Responder for free-form interrogation turns that don't hit
+ * a scripted fracture rule. Eliminates robotic "fallback repeat" behavior while staying
+ * 100% inside the suspect's physically isolated memory boundary.
+ */
+function buildContextualNonRepeatingReply(
+  req: InterrogationRequest,
+  suspect: SuspectProfile,
+  stressAfter: number,
+): { reply: string; note: string } {
+  const text = req.message.trim();
+  const prevSuspectLines = new Set(
+    req.history.filter((h) => h.suspectId === suspect.id && h.speaker === 'suspect').map((h) => h.text),
+  );
+  const otherNames = req.caseData.suspects.filter((s) => s.id !== suspect.id).map((s) => s.name);
+
+  const stageCue =
+    stressAfter >= 70
+      ? '（指尖微微发抖，语速明显加快，试图稳住呼吸）'
+      : stressAfter >= 45
+        ? '（眼神短暂避开审讯灯，手指摩挲着椅背）'
+        : '（神色如常，但语调保持着刻意的克制）';
+
+  const candidates: Array<{ match: RegExp; text: string; tag: string }> = [
+    {
+      match: /时间|几点|何时|分钟|前后|那时候|当时/,
+      text: `${stageCue}关于时间线我刚才已经说得很清楚了——${suspect.publicAlibi} 如果你觉得我的时间对不上，不妨去核对一下${otherNames.join('或')}当时的精确动向。`,
+      tag: '时间线核验语境响应',
+    },
+    {
+      match: /紧张|心率|心跳|发抖|出汗|害怕|隐瞒|撒谎|说实话/,
+      text: `${stageCue}被叫进审讯室连着测心率，换作谁都会有点波动！别光凭生理曲线给我定罪，你有能打脸的物证或者别人的亲口证言，直接拍在桌上就行。`,
+      tag: '心理施压语境响应',
+    },
+    {
+      match: /动机|为什么|缺钱|好处|利益|报复|图什么/,
+      text: `${stageCue}我作为${suspect.role}，根本没必要冒这种风险去动「${req.caseData.targetAsset}」。你把审讯焦点放在动机猜测上，不如先查清案发前几分钟谁真在现场附近出现过。`,
+      tag: '动机排除语境响应',
+    },
+    {
+      match: /证物|证据|物证|线索|监控|记录|报告/,
+      text: `${stageCue}你提到的线索跟我有什么直接关系？卷宗里如果真有指向我的硬证，请直接装配证物卡亮出来对质，空口试探我没法配合。`,
+      tag: '物证试探语境响应',
+    },
+    {
+      match: /帮|配合|聊聊|放心|理解|别怕|坦白/,
+      text: `${stageCue}谢谢你愿意听我把话说完……说实话，今晚现场确实有点古怪，但我只知道自己看到的那一小部分，${otherNames[0] ?? '其他人'}那边藏着的事可比我多得多。`,
+      tag: '共情软化语境响应',
+    },
+  ];
+
+  for (const c of candidates) {
+    if (c.match.test(text) && !prevSuspectLines.has(c.text)) {
+      return { reply: c.text, note: `动态语境响应（${c.tag}）· 严格维持 ${suspect.isolatedKnowledgeIds.join('/')} 隔离边界` };
+    }
+  }
+
+  // Diverse non-repeating pool tailored to current stance and suspect profile
+  const fallbackPool = [
+    suspect.fallbackReply,
+    `${stageCue}你问的“${text.slice(0, 18)}${text.length > 18 ? '…' : ''}”我确实没什么好补充的。${suspect.publicAlibi} 建议你拿着具体证物或者去套套${otherNames.join('、')}的话再来找我。`,
+    `${stageCue}警探，我们绕回原点没意义。我已经把能说的公开行踪全交代了，想让我改口，除非你能指出我供词里哪一句跟现场物证或他人证言冲突。`,
+    `${stageCue}我还是那句话：在没有看到跨席证言或硬物证之前，我不会替任何人背黑锅。你可以先看看卷宗提示，或者换个突破口问问${otherNames[0] ?? '另一位嫌疑人'}。`,
+  ];
+
+  const chosen = fallbackPool.find((line) => !prevSuspectLines.has(line)) ?? fallbackPool[req.turn % fallbackPool.length];
+  return {
+    reply: chosen,
+    note: `反复读语境合成（已规避 ${prevSuspectLines.size} 条历史台词）· 隔离边界 ${suspect.isolatedKnowledgeIds.join('/')} 有效`,
+  };
+}
+
 export function buildIsolatedSystemPrompt(req: InterrogationRequest): string {
   const suspect = getSuspect(req.caseData, req.suspectId);
   const isolatedFacts = getIsolatedTruthForSuspect(req.caseData, req.suspectId);
@@ -101,10 +173,6 @@ export function buildIsolatedSystemPrompt(req: InterrogationRequest): string {
   ].join('\n');
 }
 
-/**
- * Data-driven Deterministic Suspect State-Machine Engine.
- * Operates identically across ANY CaseBlueprint with zero hardcoded case branches.
- */
 export function runDeterministicInterrogation(req: InterrogationRequest): InterrogationResponse {
   const suspect = getSuspect(req.caseData, req.suspectId);
   const text = req.message.toLowerCase();
@@ -153,14 +221,14 @@ export function runDeterministicInterrogation(req: InterrogationRequest): Interr
   });
 
   let delta = { ...baseMod };
-  let reply = suspect.fallbackReply;
+  let reply = '';
   let fractureTriggered = false;
   let fractureKey: string | undefined;
   let fractureHeadline: string | undefined;
   let clashSummary: InterrogationResponse['clashSummary'];
   let pinnableQuote: InterrogationResponse['pinnableQuote'];
   const unlocked = new Set<string>();
-  let guardrailNote = `隔离边界有效：仅加载 ${suspect.isolatedKnowledgeIds.join('/')}，屏蔽其余真相节点`;
+  let guardrailNote = '';
 
   if (matched) {
     delta = matched.useBaseMod
@@ -183,6 +251,12 @@ export function runDeterministicInterrogation(req: InterrogationRequest): Interr
   }
 
   const metricsAfter = applyDelta(req.currentMetrics, delta, fractureTriggered || req.stance === 'ambush');
+
+  if (!matched) {
+    const dynamic = buildContextualNonRepeatingReply(req, suspect, metricsAfter.stress);
+    reply = dynamic.reply;
+    guardrailNote = dynamic.note;
+  }
 
   const lawyerTriggered =
     !fractureTriggered &&
@@ -307,7 +381,6 @@ export async function executeInterrogation(req: InterrogationRequest): Promise<I
       throw new Error('Empty LLM reply');
     }
 
-    // Anti-hallucination memory isolation guardrail check
     const leakCheck = validateMemoryIsolation(req.caseData, req.suspectId, parsed.reply);
     if (!leakCheck.passed) {
       return {

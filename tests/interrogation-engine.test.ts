@@ -200,6 +200,39 @@ describe('alibi-fracture data-driven multi-agent interrogation engine', () => {
     expect(verdict.grade).toBe('S');
   });
 
+  it('never repeats identical fallback replies across consecutive free-form questions', () => {
+    const chen = getSuspect(CASE_OBSERVATORY, 'chen_mo');
+    const q1 = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
+      suspectId: 'chen_mo',
+      message: '你今晚看起来特别紧张，为什么心率一直在涨？',
+      stance: 'pressure',
+      currentMetrics: chen.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: ['ev_power_log'],
+      revealedFractureKeys: [],
+      history: [],
+      turn: 1,
+    });
+    const q2 = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
+      suspectId: 'chen_mo',
+      message: '你有没有偷芯片的利益动机？',
+      stance: 'pressure',
+      currentMetrics: q1.metricsAfter,
+      currentStatus: q1.statusAfter,
+      unlockedEvidenceIds: ['ev_power_log'],
+      revealedFractureKeys: [],
+      history: [
+        { id: 'h1', turn: 1, suspectId: 'chen_mo', speaker: 'suspect', text: q1.reply },
+      ],
+      turn: 2,
+    });
+    expect(q1.reply).not.toBe(q2.reply);
+    expect(q1.reply).toContain('心率');
+    expect(q2.reply).toContain('首席硬件工程师');
+  });
+
   it('triggers lawyer meltdown when stress exceeds threshold and trust is depleted', () => {
     const meltdown = runDeterministicInterrogation({
       caseData: CASE_OBSERVATORY,

@@ -143,6 +143,7 @@ export default function App() {
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [spikeKey, setSpikeKey] = useState(0);
   const [joltActive, setJoltActive] = useState(false);
+  const [isDemoRunning, setIsDemoRunning] = useState(false);
 
   // Modals
   const [casePickerOpen, setCasePickerOpen] = useState(false);
@@ -289,7 +290,12 @@ export default function App() {
     playPulseTone('evidence', muted);
   };
 
-  const handleSend = async (overrideMessage?: string, overrideStance?: InterrogationStance) => {
+  const handleSend = async (
+    overrideMessage?: string,
+    overrideStance?: InterrogationStance,
+    overrideEvidenceId?: string,
+    overrideQuote?: PinnedQuote,
+  ) => {
     const finalMessage = (overrideMessage ?? inputText).trim();
     const finalStance = overrideStance ?? stance;
     if (isSending) return;
@@ -298,8 +304,9 @@ export default function App() {
       return;
     }
 
-    const currentQuote = armedQuote && armedQuote.suspectId !== activeSuspect.id ? armedQuote : undefined;
-    const currentEvidence = armedEvidenceId ?? undefined;
+    const chosenQuote = overrideQuote ?? armedQuote;
+    const currentQuote = chosenQuote && chosenQuote.suspectId !== activeSuspect.id ? chosenQuote : undefined;
+    const currentEvidence = overrideEvidenceId ?? armedEvidenceId ?? undefined;
 
     const composedMessage =
       finalMessage ||
@@ -459,6 +466,219 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleRunJudgeDemo = async () => {
+    if (isDemoRunning || isSending) return;
+    setIsDemoRunning(true);
+    setCenterView('transcript');
+    // Reset current case cleanly so demo walkthrough is 100% deterministic and dramatic
+    const fresh = createFreshSession(caseData);
+    setSession(fresh);
+    setArmedEvidenceId(null);
+    setArmedQuoteId(null);
+
+    const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
+    await wait(350);
+
+    // Step 1: Query default suspect's opening clue to generate a cross-examination quote
+    const s1 = getSuspect(caseData, caseData.defaultSuspectId);
+    const q1 = s1.quickQuestions[0];
+    const r1 = await executeInterrogation({
+      caseData,
+      suspectId: s1.id,
+      message: q1.prompt,
+      stance: q1.recommendedStance,
+      evidenceId: caseData.id === 'case_auction' ? 'au_fire_log' : undefined,
+      currentMetrics: s1.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: fresh.unlockedEvidenceIds,
+      revealedFractureKeys: [],
+      history: fresh.dialogues,
+      turn: 1,
+      llmConfig: { ...llmConfig, enabled: false },
+      serverLlmAvailable: false,
+    });
+
+    const pin1: PinnedQuote | null = r1.pinnableQuote
+      ? {
+          id: `demo-pin-${Date.now()}`,
+          suspectId: s1.id,
+          suspectName: s1.name,
+          text: r1.pinnableQuote.excerpt,
+          claimTag: r1.pinnableQuote.claimTag,
+          contradictsSuspect: r1.pinnableQuote.contradictsSuspect,
+          turnNumber: 1,
+        }
+      : null;
+
+    const afterStep1: CaseSessionState = {
+      ...fresh,
+      activeSuspectId: s1.id,
+      turn: 1,
+      metricsBySuspect: { ...fresh.metricsBySuspect, [s1.id]: r1.metricsAfter },
+      statusBySuspect: { ...fresh.statusBySuspect, [s1.id]: r1.statusAfter },
+      unlockedEvidenceIds: Array.from(new Set([...fresh.unlockedEvidenceIds, ...r1.unlockedEvidenceIds])),
+      revealedFractureKeys: r1.fractureKey ? [r1.fractureKey] : [],
+      pinnedQuotes: pin1 ? [pin1] : [],
+      dialogues: [
+        ...fresh.dialogues,
+        { id: 'demo-d1', turn: 1, suspectId: s1.id, speaker: 'detective', text: q1.prompt, stance: q1.recommendedStance },
+        ...(r1.fractureHeadline
+          ? [
+              {
+                id: 'demo-s1',
+                turn: 1,
+                suspectId: s1.id,
+                speaker: 'system' as const,
+                text: r1.fractureHeadline,
+                isFracture: true,
+                clashSummary: r1.clashSummary,
+              },
+            ]
+          : []),
+        {
+          id: 'demo-a1',
+          turn: 1,
+          suspectId: s1.id,
+          speaker: 'suspect',
+          text: r1.reply,
+          pinnableQuote: r1.pinnableQuote,
+          metricsSnapshot: r1.metricsAfter,
+          bpmSpike: true,
+        },
+      ],
+      deltaLogs: [
+        {
+          id: 'demo-log-1',
+          turn: 1,
+          suspectId: s1.id,
+          suspectName: s1.name,
+          stance: q1.recommendedStance,
+          triggerType: 'question',
+          triggerLabel: '评委演练·突破首条供词',
+          before: s1.initialMetrics,
+          after: r1.metricsAfter,
+          fractureTriggered: r1.fractureTriggered,
+          lawyerTriggered: false,
+          unlockedEvidenceIds: r1.unlockedEvidenceIds,
+          guardrailNote: r1.guardrailNote,
+          leakBlockedTerms: [],
+          engineUsed: 'hybrid_local',
+        },
+      ],
+    };
+    setSession(afterStep1);
+    playPulseTone('fracture', muted);
+    setSpikeKey((k) => k + 1);
+    await wait(1100);
+
+    // Step 2: Switch to contradicted suspect and slam the pinned quote to trigger cross-examination fracture!
+    if (pin1?.contradictsSuspect) {
+      const s2 = getSuspect(caseData, pin1.contradictsSuspect);
+      const slamPrompt = `请解释一下，${pin1.suspectName}刚才明确供称：“${pin1.text}”，这和你的不在场证明完全矛盾！`;
+      const r2 = await executeInterrogation({
+        caseData,
+        suspectId: s2.id,
+        message: slamPrompt,
+        stance: 'ambush',
+        pinnedQuote: pin1,
+        currentMetrics: s2.initialMetrics,
+        currentStatus: 'active',
+        unlockedEvidenceIds: afterStep1.unlockedEvidenceIds,
+        revealedFractureKeys: afterStep1.revealedFractureKeys,
+        history: afterStep1.dialogues,
+        turn: 2,
+        llmConfig: { ...llmConfig, enabled: false },
+        serverLlmAvailable: false,
+      });
+
+      const pin2: PinnedQuote | null = r2.pinnableQuote
+        ? {
+            id: `demo-pin2-${Date.now()}`,
+            suspectId: s2.id,
+            suspectName: s2.name,
+            text: r2.pinnableQuote.excerpt,
+            claimTag: r2.pinnableQuote.claimTag,
+            contradictsSuspect: r2.pinnableQuote.contradictsSuspect,
+            turnNumber: 2,
+          }
+        : null;
+
+      setSession({
+        ...afterStep1,
+        activeSuspectId: s2.id,
+        turn: 2,
+        metricsBySuspect: { ...afterStep1.metricsBySuspect, [s2.id]: r2.metricsAfter },
+        statusBySuspect: { ...afterStep1.statusBySuspect, [s2.id]: r2.statusAfter },
+        unlockedEvidenceIds: Array.from(new Set([...afterStep1.unlockedEvidenceIds, ...r2.unlockedEvidenceIds])),
+        revealedFractureKeys: r2.fractureKey
+          ? Array.from(new Set([...afterStep1.revealedFractureKeys, r2.fractureKey]))
+          : afterStep1.revealedFractureKeys,
+        pinnedQuotes: pin2 ? [pin2, pin1] : [pin1],
+        dialogues: [
+          ...afterStep1.dialogues,
+          {
+            id: 'demo-d2',
+            turn: 2,
+            suspectId: s2.id,
+            speaker: 'detective',
+            text: slamPrompt,
+            stance: 'ambush',
+            attachedQuoteId: pin1.id,
+          },
+          ...(r2.fractureHeadline
+            ? [
+                {
+                  id: 'demo-s2',
+                  turn: 2,
+                  suspectId: s2.id,
+                  speaker: 'system' as const,
+                  text: r2.fractureHeadline,
+                  isFracture: true,
+                  clashSummary: r2.clashSummary,
+                },
+              ]
+            : []),
+          {
+            id: 'demo-a2',
+            turn: 2,
+            suspectId: s2.id,
+            speaker: 'suspect',
+            text: r2.reply,
+            pinnableQuote: r2.pinnableQuote,
+            metricsSnapshot: r2.metricsAfter,
+            bpmSpike: true,
+          },
+        ],
+        deltaLogs: [
+          {
+            id: 'demo-log-2',
+            turn: 2,
+            suspectId: s2.id,
+            suspectName: s2.name,
+            stance: 'ambush',
+            triggerType: 'cross_examine',
+            triggerLabel: `评委演练·交叉对质(${pin1.suspectName}供词)`,
+            before: s2.initialMetrics,
+            after: r2.metricsAfter,
+            fractureTriggered: r2.fractureTriggered,
+            lawyerTriggered: false,
+            unlockedEvidenceIds: r2.unlockedEvidenceIds,
+            guardrailNote: r2.guardrailNote,
+            leakBlockedTerms: [],
+            engineUsed: 'hybrid_local',
+          },
+          ...afterStep1.deltaLogs,
+        ],
+      });
+      playPulseTone('fracture', muted);
+      setSpikeKey((k) => k + 1);
+      setJoltActive(true);
+      window.setTimeout(() => setJoltActive(false), 400);
+    }
+
+    setIsDemoRunning(false);
+  };
+
   const handleSubmitVerdict = () => {
     const res = evaluateVerdict(caseData, verdictForm, {
       fracturesFound: session.revealedFractureKeys.length,
@@ -522,6 +742,17 @@ export default function App() {
                 裂隙 <strong className="text-rose-400">{session.revealedFractureKeys.length}</strong>
               </span>
             </div>
+
+            <button
+              type="button"
+              disabled={isDemoRunning || isSending}
+              onClick={() => void handleRunJudgeDemo()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 font-medium text-rose-300 transition-colors hover:bg-rose-500/20 disabled:opacity-40"
+              title="自动演示一次「套供词 → 钉选 → 跨席对质引爆证词裂隙」高光闭环"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {isDemoRunning ? '演示中…' : '10秒看裂隙'}
+            </button>
 
             <button
               type="button"
@@ -681,13 +912,8 @@ export default function App() {
                   );
                 }
                 return (
-                  <button
+                  <div
                     key={ev.id}
-                    type="button"
-                    onClick={() => {
-                      setArmedEvidenceId(armed ? null : ev.id);
-                      if (!armed) setArmedQuoteId(null);
-                    }}
                     className={`rounded-xl border p-2.5 text-left transition-colors ${
                       armed
                         ? 'border-sky-400 bg-sky-500/15 ring-1 ring-sky-400/50'
@@ -696,15 +922,36 @@ export default function App() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-[11px] font-bold text-sky-300">{ev.code}</span>
-                      {armed && (
-                        <span className="rounded bg-sky-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                          已装配
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArmedEvidenceId(armed ? null : ev.id);
+                            if (!armed) setArmedQuoteId(null);
+                          }}
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                            armed ? 'bg-sky-500 text-slate-950' : 'border border-slate-700 bg-slate-950 text-slate-300 hover:border-sky-400'
+                          }`}
+                        >
+                          {armed ? '已装配' : '装配'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSending || activeStatus === 'lawyered_up' || turnsLeft <= 0}
+                          onClick={() => void handleSend('', 'pressure', ev.id)}
+                          className="rounded border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-40"
+                        >
+                          ⚡ 拍脸
+                        </button>
+                      </div>
                     </div>
-                    <div className="mt-0.5 text-xs font-semibold text-slate-100">{ev.title}</div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{ev.summary}</p>
-                  </button>
+                    <div className="mt-1 text-xs font-semibold text-slate-100">{ev.title}</div>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-300">{ev.summary}</p>
+                    <p className="mt-1 border-t border-slate-800/80 pt-1 text-[10px] leading-relaxed text-slate-400">
+                      <strong className="text-sky-400/90">法医细节：</strong>
+                      {ev.detail}
+                    </p>
+                  </div>
                 );
               })}
             </div>
@@ -1108,21 +1355,31 @@ export default function App() {
                             {targetHint ? `切至 ${targetHint} 并装配 →` : '请切换其他嫌疑人'}
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setArmedQuoteId(isArmed ? null : q.id);
-                              if (!isArmed) setArmedEvidenceId(null);
-                            }}
-                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                              isArmed
-                                ? 'bg-rose-500 text-white'
-                                : 'border border-rose-500/50 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
-                            }`}
-                          >
-                            <Zap className="h-3 w-3" />
-                            {isArmed ? '已装配对质' : `甩给 ${activeSuspect.name} 对质`}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setArmedQuoteId(isArmed ? null : q.id);
+                                if (!isArmed) setArmedEvidenceId(null);
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                                isArmed
+                                  ? 'bg-rose-500 text-white'
+                                  : 'border border-rose-500/40 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20'
+                              }`}
+                            >
+                              {isArmed ? '已装配' : '装配'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSending || activeStatus === 'lawyered_up' || turnsLeft <= 0}
+                              onClick={() => void handleSend('', 'ambush', undefined, q)}
+                              className="inline-flex items-center gap-1 rounded-md bg-rose-500 px-2 py-1 text-[11px] font-bold text-white hover:bg-rose-400 disabled:opacity-40"
+                            >
+                              <Zap className="h-3 w-3" />
+                              直接拍脸 {activeSuspect.name}
+                            </button>
+                          </div>
                         )}
                       </div>
                     </div>
