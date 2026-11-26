@@ -59,3 +59,29 @@ export function playPulseTone(kind: 'send' | 'evidence' | 'fracture' | 'lawyer',
     osc.stop(now + 0.36);
   }
 }
+
+export function stopSpeech(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+}
+
+export function speakSuspectLine(
+  text: string,
+  voiceProfile: { pitch: number; rate: number },
+  enabled: boolean,
+): void {
+  if (!enabled || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    // Strip stage-direction parentheticals so TTS speaks only the spoken testimony
+    const spoken = text.replace(/（[^）]*）/g, '').trim();
+    if (!spoken) return;
+    const utter = new SpeechSynthesisUtterance(spoken);
+    utter.lang = 'zh-CN';
+    utter.pitch = voiceProfile.pitch;
+    utter.rate = voiceProfile.rate;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // Gracefully ignore browser TTS restrictions
+  }
+}

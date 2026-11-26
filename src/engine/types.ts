@@ -1,5 +1,3 @@
-export type SuspectId = 'chen_mo' | 'lin_zhiwei' | 'zhou_quan';
-
 export type InterrogationStance = 'empathy' | 'pressure' | 'ambush';
 
 export type SuspectStatus = 'active' | 'fractured' | 'lawyered_up';
@@ -11,8 +9,9 @@ export interface TruthNode {
   time: string;
   location: string;
   fact: string;
-  knownBy: SuspectId[];
-  hiddenFrom: SuspectId[];
+  knownBy: string[];
+  hiddenFrom: string[];
+  forbiddenTermsWhenHidden: string[];
   category: 'timeline' | 'physical' | 'motive' | 'coverup';
 }
 
@@ -36,21 +35,51 @@ export interface EvidenceCard {
 
 export interface PinnedQuote {
   id: string;
-  suspectId: SuspectId;
+  suspectId: string;
   suspectName: string;
   text: string;
   claimTag: string;
-  contradictsSuspect?: SuspectId;
+  contradictsSuspect?: string;
   turnNumber: number;
 }
 
+export interface SuspectResponseRule {
+  id: string;
+  priority: number;
+  matchQuoteTags?: string[];
+  matchEvidenceIds?: string[];
+  matchKeywordPattern?: string;
+  requireNonEmpathy?: boolean;
+  requireMinStress?: number;
+  skipIfFractureRevealed?: string;
+  delta: { calm: number; trust: number; stress: number };
+  useBaseMod?: boolean;
+  isFracture?: boolean;
+  fractureKey?: string;
+  fractureHeadline?: string;
+  clashSummary?: {
+    sourceLabel: string;
+    targetClaim: string;
+  };
+  unlockEvidenceIds?: string[];
+  reply: string;
+  pinnableQuote?: {
+    claimTag: string;
+    excerpt: string;
+    contradictsSuspect?: string;
+  };
+  guardrailNote: string;
+}
+
 export interface SuspectProfile {
-  id: SuspectId;
+  id: string;
   name: string;
   englishName: string;
   role: string;
   age: number;
   avatarAccent: string;
+  portraitVariant: 'engineer' | 'intern' | 'security' | 'appraiser' | 'restorer' | 'electrician';
+  voiceProfile: { pitch: number; rate: number };
   badgeCode: string;
   publicAlibi: string;
   demeanor: string;
@@ -61,6 +90,7 @@ export interface SuspectProfile {
   };
   fractureThreshold: number;
   openingLine: string;
+  fallbackReply: string;
   quickQuestions: Array<{
     id: string;
     label: string;
@@ -69,12 +99,47 @@ export interface SuspectProfile {
   }>;
   secretBriefForLLM: string;
   isolatedKnowledgeIds: string[];
+  rules: SuspectResponseRule[];
+}
+
+export interface VerdictOption {
+  id: string;
+  label: string;
+}
+
+export interface CaseBlueprint {
+  id: string;
+  caseNumber: string;
+  difficulty: '标准推理' | '高难进阶';
+  title: string;
+  subtitle: string;
+  maxTurns: number;
+  targetAsset: string;
+  brief: string;
+  strategyHint: string;
+  defaultSuspectId: string;
+  truthGraph: TruthNode[];
+  evidenceCatalog: EvidenceCard[];
+  suspects: SuspectProfile[];
+  verdictConfig: {
+    culpritQuestion: string;
+    hidingSpotQuestion: string;
+    accompliceQuestion: string;
+    hidingSpotOptions: VerdictOption[];
+    accompliceOptions: VerdictOption[];
+    solution: {
+      culpritId: string;
+      hidingSpot: string;
+      accompliceId: string;
+    };
+    truthSummary: string;
+  };
 }
 
 export interface StateDeltaLog {
   id: string;
   turn: number;
-  suspectId: SuspectId;
+  suspectId: string;
   suspectName: string;
   stance: InterrogationStance;
   triggerType: 'question' | 'evidence' | 'cross_examine';
@@ -85,13 +150,14 @@ export interface StateDeltaLog {
   lawyerTriggered: boolean;
   unlockedEvidenceIds: string[];
   guardrailNote: string;
+  leakBlockedTerms: string[];
   engineUsed: EngineMode;
 }
 
 export interface DialogueEntry {
   id: string;
   turn: number;
-  suspectId: SuspectId;
+  suspectId: string;
   speaker: 'detective' | 'suspect' | 'system';
   text: string;
   stance?: InterrogationStance;
@@ -99,10 +165,14 @@ export interface DialogueEntry {
   attachedQuoteId?: string;
   isFracture?: boolean;
   isLawyerWalkout?: boolean;
+  clashSummary?: {
+    sourceLabel: string;
+    targetClaim: string;
+  };
   pinnableQuote?: {
     claimTag: string;
     excerpt: string;
-    contradictsSuspect?: SuspectId;
+    contradictsSuspect?: string;
   };
   metricsSnapshot?: SuspectMetrics;
   bpmSpike?: boolean;
@@ -116,7 +186,8 @@ export interface LLMConfig {
 }
 
 export interface InterrogationRequest {
-  suspectId: SuspectId;
+  caseData: CaseBlueprint;
+  suspectId: string;
   message: string;
   stance: InterrogationStance;
   evidenceId?: string;
@@ -138,33 +209,45 @@ export interface InterrogationResponse {
   fractureTriggered: boolean;
   fractureKey?: string;
   fractureHeadline?: string;
+  clashSummary?: {
+    sourceLabel: string;
+    targetClaim: string;
+  };
   lawyerTriggered: boolean;
   unlockedEvidenceIds: string[];
   pinnableQuote?: {
     claimTag: string;
     excerpt: string;
-    contradictsSuspect?: SuspectId;
+    contradictsSuspect?: string;
   };
   guardrailNote: string;
+  leakBlockedTerms: string[];
   engineUsed: EngineMode;
 }
 
 export interface VerdictSubmission {
-  culpritId: SuspectId;
-  hidingSpot: 'thermos_liner' | 'microwave_top' | 'security_locker';
-  accompliceId: SuspectId | 'none';
+  culpritId: string;
+  hidingSpot: string;
+  accompliceId: string;
 }
 
 export interface VerdictEvaluation {
+  caseTitle: string;
+  caseNumber: string;
   grade: 'S' | 'A' | 'B' | 'C';
   score: number;
   headline: string;
   culpritCorrect: boolean;
+  culpritAnswerLabel: string;
   hidingSpotCorrect: boolean;
+  hidingSpotAnswerLabel: string;
   accompliceCorrect: boolean;
+  accompliceAnswerLabel: string;
   fracturesFound: number;
   evidenceUnlocked: number;
+  evidenceTotal: number;
   lawyeredCount: number;
   turnsUsed: number;
+  maxTurns: number;
   summary: string;
 }

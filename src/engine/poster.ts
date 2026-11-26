@@ -1,4 +1,3 @@
-import { CASE_META } from './case-data';
 import type { VerdictEvaluation } from './types';
 
 function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
@@ -26,11 +25,9 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Obsidian background
   ctx.fillStyle = '#090c12';
   ctx.fillRect(0, 0, width, height);
 
-  // Grid lines
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
   ctx.lineWidth = 1;
   for (let x = 0; x < width; x += 36) {
@@ -46,15 +43,13 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
     ctx.stroke();
   }
 
-  // Outer frame
   ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
   ctx.lineWidth = 3;
   ctx.strokeRect(42, 42, width - 84, height - 84);
 
-  // Header badge
   ctx.fillStyle = '#f59e0b';
   ctx.font = 'bold 26px "Inter", "Microsoft YaHei", sans-serif';
-  ctx.fillText(`ALIBI FRACTURE // ${CASE_META.caseNumber} // 结案档案`, 84, 116);
+  ctx.fillText(`ALIBI FRACTURE // ${verdict.caseNumber} // 结案档案`, 84, 116);
 
   ctx.fillStyle = '#f8fafc';
   ctx.font = 'bold 50px "Inter", "Microsoft YaHei", sans-serif';
@@ -62,9 +57,8 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
 
   ctx.fillStyle = '#94a3b8';
   ctx.font = '26px "Inter", "Microsoft YaHei", sans-serif';
-  ctx.fillText(CASE_META.title, 84, 232);
+  ctx.fillText(verdict.caseTitle, 84, 232);
 
-  // Grade stamp
   const gradeColor =
     verdict.grade === 'S' ? '#10b981' : verdict.grade === 'A' ? '#38bdf8' : verdict.grade === 'B' ? '#f59e0b' : '#f43f5e';
   ctx.save();
@@ -82,7 +76,6 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
   ctx.restore();
   ctx.textAlign = 'left';
 
-  // ECG trace decoration
   ctx.strokeStyle = gradeColor;
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -100,7 +93,6 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
   }
   ctx.stroke();
 
-  // Headline box
   ctx.fillStyle = 'rgba(16, 22, 34, 0.94)';
   ctx.fillRect(84, 396, width - 168, 110);
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
@@ -110,14 +102,18 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
   ctx.font = 'bold 34px "Inter", "Microsoft YaHei", sans-serif';
   ctx.fillText(verdict.headline, 114, 464);
 
-  // Metrics Grid
+  const shortHide =
+    verdict.hidingSpotAnswerLabel.length > 9
+      ? `${verdict.hidingSpotAnswerLabel.slice(0, 9)}…`
+      : verdict.hidingSpotAnswerLabel;
+
   const cards = [
-    { label: '锁定真凶', value: verdict.culpritCorrect ? '✓ 林知微' : '✗ 未命中', ok: verdict.culpritCorrect },
-    { label: '芯片藏匿点', value: verdict.hidingSpotCorrect ? '✓ 保温杯夹层' : '✗ 未命中', ok: verdict.hidingSpotCorrect },
-    { label: '灭证共犯', value: verdict.accompliceCorrect ? '✓ 安保老周' : '✗ 未命中', ok: verdict.accompliceCorrect },
+    { label: '锁定主谋', value: verdict.culpritCorrect ? `✓ ${verdict.culpritAnswerLabel}` : '✗ 未命中', ok: verdict.culpritCorrect },
+    { label: '赃物藏匿点', value: verdict.hidingSpotCorrect ? `✓ ${shortHide}` : '✗ 未命中', ok: verdict.hidingSpotCorrect },
+    { label: '共犯/内应', value: verdict.accompliceCorrect ? `✓ ${verdict.accompliceAnswerLabel.split('（')[0]}` : '✗ 未命中', ok: verdict.accompliceCorrect },
     { label: '击穿裂隙', value: `${verdict.fracturesFound} 处`, ok: verdict.fracturesFound >= 2 },
-    { label: '解锁证物', value: `${verdict.evidenceUnlocked} / 7`, ok: verdict.evidenceUnlocked >= 5 },
-    { label: '消耗行动点', value: `${verdict.turnsUsed} / ${CASE_META.maxTurns}`, ok: verdict.lawyeredCount === 0 },
+    { label: '解锁证物', value: `${verdict.evidenceUnlocked} / ${verdict.evidenceTotal}`, ok: verdict.evidenceUnlocked >= verdict.evidenceTotal - 2 },
+    { label: '消耗行动点', value: `${verdict.turnsUsed} / ${verdict.maxTurns}`, ok: verdict.lawyeredCount === 0 },
   ];
 
   cards.forEach((card, idx) => {
@@ -134,11 +130,10 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
     ctx.font = '22px "Inter", "Microsoft YaHei", sans-serif';
     ctx.fillText(card.label, x + 22, y + 42);
     ctx.fillStyle = card.ok ? '#34d399' : '#fb7185';
-    ctx.font = 'bold 30px "Inter", "Microsoft YaHei", sans-serif';
+    ctx.font = 'bold 28px "Inter", "Microsoft YaHei", sans-serif';
     ctx.fillText(card.value, x + 22, y + 88);
   });
 
-  // Truth reconstruction
   ctx.fillStyle = '#f59e0b';
   ctx.font = 'bold 28px "Inter", "Microsoft YaHei", sans-serif';
   ctx.fillText('案件真相图谱复盘', 84, 886);
@@ -150,13 +145,12 @@ export function downloadVerdictPoster(verdict: VerdictEvaluation): void {
     ctx.fillText(line, 84, 938 + i * 44);
   });
 
-  // Footer
   ctx.fillStyle = '#64748b';
   ctx.font = '22px monospace';
   ctx.fillText('AI+∞ 开发者创作大赛第三期 · AI造游戏 ｜ 多Agent记忆隔离 × 量化心理状态机', 84, height - 76);
 
   const link = document.createElement('a');
-  link.download = `alibi-fracture-verdict-${verdict.grade}.png`;
+  link.download = `alibi-fracture-${verdict.caseNumber}-${verdict.grade}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
 }

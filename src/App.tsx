@@ -5,63 +5,97 @@ import {
   Cpu,
   Download,
   FileSearch,
+  FolderOpen,
   Gavel,
+  GitFork,
   HeartHandshake,
   Lock,
+  MessageSquareText,
+  Mic,
+  MicOff,
   Pin,
   RotateCcw,
   Send,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Swords,
   Volume2,
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { CASE_META, EVIDENCE_CATALOG, EVIDENCE_MAP, SUSPECTS, SUSPECT_MAP, TRUTH_GRAPH } from './engine/case-data';
-import { evaluateVerdict, executeInterrogation } from './engine/interrogation-engine';
+import { CASE_LIBRARY, getCaseById } from './engine/cases';
+import {
+  evaluateVerdict,
+  executeInterrogation,
+  getForbiddenTermsForSuspect,
+  getSuspect,
+} from './engine/interrogation-engine';
 import { downloadVerdictPoster } from './engine/poster';
-import { playPulseTone } from './engine/sound';
+import { playPulseTone, speakSuspectLine, stopSpeech } from './engine/sound';
 import type {
+  CaseBlueprint,
   DialogueEntry,
   InterrogationStance,
   LLMConfig,
   PinnedQuote,
   StateDeltaLog,
-  SuspectId,
   SuspectMetrics,
   SuspectStatus,
   VerdictEvaluation,
   VerdictSubmission,
 } from './engine/types';
+import { ContradictionGraph } from './components/ContradictionGraph';
 import { EcgMonitor } from './components/EcgMonitor';
 import { ModalDialog } from './components/ModalDialog';
 import { SuspectPortrait } from './components/SuspectPortrait';
 
-const INITIAL_METRICS: Record<SuspectId, SuspectMetrics> = {
-  chen_mo: { ...SUSPECT_MAP.chen_mo.initialMetrics },
-  lin_zhiwei: { ...SUSPECT_MAP.lin_zhiwei.initialMetrics },
-  zhou_quan: { ...SUSPECT_MAP.zhou_quan.initialMetrics },
-};
+interface CaseSessionState {
+  activeSuspectId: string;
+  metricsBySuspect: Record<string, SuspectMetrics>;
+  statusBySuspect: Record<string, SuspectStatus>;
+  dialogues: DialogueEntry[];
+  unlockedEvidenceIds: string[];
+  pinnedQuotes: PinnedQuote[];
+  revealedFractureKeys: string[];
+  deltaLogs: StateDeltaLog[];
+  turn: number;
+}
 
-const INITIAL_STATUS: Record<SuspectId, SuspectStatus> = {
-  chen_mo: 'active',
-  lin_zhiwei: 'active',
-  zhou_quan: 'active',
-};
-
-const INITIAL_EVIDENCE_IDS = EVIDENCE_CATALOG.filter((e) => e.unlockedByDefault).map((e) => e.id);
-
-function createInitialDialogues(): DialogueEntry[] {
-  return SUSPECTS.map((s) => ({
-    id: `init-${s.id}`,
+function createFreshSession(caseData: CaseBlueprint): CaseSessionState {
+  return {
+    activeSuspectId: caseData.defaultSuspectId,
+    metricsBySuspect: Object.fromEntries(
+      caseData.suspects.map((s) => [s.id, { ...s.initialMetrics }]),
+    ),
+    statusBySuspect: Object.fromEntries(caseData.suspects.map((s) => [s.id, 'active' as SuspectStatus])),
+    dialogues: caseData.suspects.map((s) => ({
+      id: `init-${caseData.id}-${s.id}`,
+      turn: 0,
+      suspectId: s.id,
+      speaker: 'suspect',
+      text: s.openingLine,
+      metricsSnapshot: { ...s.initialMetrics },
+    })),
+    unlockedEvidenceIds: caseData.evidenceCatalog.filter((e) => e.unlockedByDefault).map((e) => e.id),
+    pinnedQuotes: [],
+    revealedFractureKeys: [],
+    deltaLogs: [],
     turn: 0,
-    suspectId: s.id,
-    speaker: 'suspect',
-    text: s.openingLine,
-    metricsSnapshot: { ...s.initialMetrics },
-  }));
+  };
+}
+
+function loadSavedSession(caseData: CaseBlueprint): CaseSessionState {
+  try {
+    const raw = localStorage.getItem(`af_session_v2_${caseData.id}`);
+    if (!raw) return createFreshSession(caseData);
+    const parsed = JSON.parse(raw) as CaseSessionState;
+    if (!parsed.metricsBySuspect || !parsed.dialogues) return createFreshSession(caseData);
+    return parsed;
+  } catch {
+    return createFreshSession(caseData);
+  }
 }
 
 const STANCE_CONFIG: Array<{
@@ -95,46 +129,41 @@ const STANCE_CONFIG: Array<{
 ];
 
 export default function App() {
-  const [activeSuspectId, setActiveSuspectId] = useState<SuspectId>('zhou_quan');
-  const [metricsBySuspect, setMetricsBySuspect] = useState<Record<SuspectId, SuspectMetrics>>(INITIAL_METRICS);
-  const [statusBySuspect, setStatusBySuspect] = useState<Record<SuspectId, SuspectStatus>>(INITIAL_STATUS);
-  const [dialogues, setDialogues] = useState<DialogueEntry[]>(createInitialDialogues);
-  const [unlockedEvidenceIds, setUnlockedEvidenceIds] = useState<string[]>(INITIAL_EVIDENCE_IDS);
-  const [pinnedQuotes, setPinnedQuotes] = useState<PinnedQuote[]>([]);
-  const [revealedFractureKeys, setRevealedFractureKeys] = useState<string[]>([]);
-  const [deltaLogs, setDeltaLogs] = useState<StateDeltaLog[]>([]);
+  const [activeCaseId, setActiveCaseId] = useState<string>(CASE_LIBRARY[0].id);
+  const caseData = useMemo(() => getCaseById(activeCaseId), [activeCaseId]);
+  const [session, setSession] = useState<CaseSessionState>(() => loadSavedSession(CASE_LIBRARY[0]));
 
-  const [turn, setTurn] = useState(0);
+  const [centerView, setCenterView] = useState<'transcript' | 'graph'>('transcript');
   const [stance, setStance] = useState<InterrogationStance>('pressure');
   const [inputText, setInputText] = useState('');
   const [armedEvidenceId, setArmedEvidenceId] = useState<string | null>(null);
   const [armedQuoteId, setArmedQuoteId] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [spikeKey, setSpikeKey] = useState(0);
   const [joltActive, setJoltActive] = useState(false);
 
   // Modals
+  const [casePickerOpen, setCasePickerOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [verdictOpen, setVerdictOpen] = useState(false);
 
-  // Verdict form & evaluation
   const [verdictForm, setVerdictForm] = useState<VerdictSubmission>({
-    culpritId: 'lin_zhiwei',
-    hidingSpot: 'thermos_liner',
-    accompliceId: 'zhou_quan',
+    culpritId: CASE_LIBRARY[0].suspects[0].id,
+    hidingSpot: CASE_LIBRARY[0].verdictConfig.hidingSpotOptions[0].id,
+    accompliceId: CASE_LIBRARY[0].verdictConfig.accompliceOptions[0].id,
   });
   const [verdictResult, setVerdictResult] = useState<VerdictEvaluation | null>(null);
 
-  // Live LLM config (BYOK stored in sessionStorage only) & server health
   const [serverLlmAvailable, setServerLlmAvailable] = useState(false);
   const [llmConfig, setLlmConfig] = useState<LLMConfig>(() => {
     try {
       const saved = sessionStorage.getItem('af_llm_config');
       if (saved) return JSON.parse(saved) as LLMConfig;
     } catch {
-      // ignore storage errors
+      // ignore
     }
     return {
       enabled: false,
@@ -153,33 +182,83 @@ export default function App() {
         if (data?.serverLlmAvailable) setServerLlmAvailable(true);
       })
       .catch(() => {
-        // Static mode without Node proxy is completely normal
+        // Static deployment mode
       });
   }, []);
 
-  const activeSuspect = SUSPECT_MAP[activeSuspectId];
-  const activeMetrics = metricsBySuspect[activeSuspectId];
-  const activeStatus = statusBySuspect[activeSuspectId];
+  // Auto-persist progress per case
+  useEffect(() => {
+    try {
+      localStorage.setItem(`af_session_v2_${activeCaseId}`, JSON.stringify(session));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [activeCaseId, session]);
+
+  const evidenceMap = useMemo(
+    () => Object.fromEntries(caseData.evidenceCatalog.map((e) => [e.id, e])),
+    [caseData],
+  );
+
+  const activeSuspect = useMemo(
+    () => getSuspect(caseData, session.activeSuspectId),
+    [caseData, session.activeSuspectId],
+  );
+  const activeMetrics = session.metricsBySuspect[activeSuspect.id] ?? activeSuspect.initialMetrics;
+  const activeStatus = session.statusBySuspect[activeSuspect.id] ?? 'active';
 
   const activeTranscript = useMemo(
-    () => dialogues.filter((d) => d.suspectId === activeSuspectId),
-    [dialogues, activeSuspectId],
+    () => session.dialogues.filter((d) => d.suspectId === activeSuspect.id),
+    [session.dialogues, activeSuspect.id],
   );
 
-  const turnsLeft = Math.max(0, CASE_META.maxTurns - turn);
+  const turnsLeft = Math.max(0, caseData.maxTurns - session.turn);
   const lawyeredCount = useMemo(
-    () => Object.values(statusBySuspect).filter((s) => s === 'lawyered_up').length,
-    [statusBySuspect],
+    () => Object.values(session.statusBySuspect).filter((s) => s === 'lawyered_up').length,
+    [session.statusBySuspect],
   );
-
   const armedQuote = useMemo(
-    () => pinnedQuotes.find((q) => q.id === armedQuoteId) ?? null,
-    [pinnedQuotes, armedQuoteId],
+    () => session.pinnedQuotes.find((q) => q.id === armedQuoteId) ?? null,
+    [session.pinnedQuotes, armedQuoteId],
+  );
+  const forbiddenTerms = useMemo(
+    () => getForbiddenTermsForSuspect(caseData, activeSuspect.id),
+    [caseData, activeSuspect.id],
   );
 
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [activeTranscript.length, activeSuspectId]);
+    if (centerView === 'transcript') {
+      transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [activeTranscript.length, activeSuspect.id, centerView]);
+
+  const switchCase = (nextCaseId: string) => {
+    stopSpeech();
+    const nextCase = getCaseById(nextCaseId);
+    setActiveCaseId(nextCase.id);
+    setSession(loadSavedSession(nextCase));
+    setArmedEvidenceId(null);
+    setArmedQuoteId(null);
+    setInputText('');
+    setVerdictResult(null);
+    setVerdictForm({
+      culpritId: nextCase.suspects[0].id,
+      hidingSpot: nextCase.verdictConfig.hidingSpotOptions[0].id,
+      accompliceId: nextCase.verdictConfig.accompliceOptions[0].id,
+    });
+    setCasePickerOpen(false);
+  };
+
+  const resetCase = () => {
+    stopSpeech();
+    const fresh = createFreshSession(caseData);
+    setSession(fresh);
+    setArmedEvidenceId(null);
+    setArmedQuoteId(null);
+    setInputText('');
+    setVerdictResult(null);
+    setVerdictOpen(false);
+  };
 
   const saveLlmConfig = (next: LLMConfig) => {
     setLlmConfig(next);
@@ -190,30 +269,9 @@ export default function App() {
     }
   };
 
-  const resetCase = () => {
-    setActiveSuspectId('zhou_quan');
-    setMetricsBySuspect({
-      chen_mo: { ...SUSPECT_MAP.chen_mo.initialMetrics },
-      lin_zhiwei: { ...SUSPECT_MAP.lin_zhiwei.initialMetrics },
-      zhou_quan: { ...SUSPECT_MAP.zhou_quan.initialMetrics },
-    });
-    setStatusBySuspect({ ...INITIAL_STATUS });
-    setDialogues(createInitialDialogues());
-    setUnlockedEvidenceIds([...INITIAL_EVIDENCE_IDS]);
-    setPinnedQuotes([]);
-    setRevealedFractureKeys([]);
-    setDeltaLogs([]);
-    setTurn(0);
-    setArmedEvidenceId(null);
-    setArmedQuoteId(null);
-    setInputText('');
-    setVerdictResult(null);
-    setVerdictOpen(false);
-  };
-
   const handlePinQuote = (entry: DialogueEntry) => {
     if (!entry.pinnableQuote) return;
-    const exists = pinnedQuotes.some(
+    const exists = session.pinnedQuotes.some(
       (q) => q.claimTag === entry.pinnableQuote?.claimTag && q.suspectId === entry.suspectId,
     );
     if (exists) return;
@@ -221,13 +279,13 @@ export default function App() {
     const newPin: PinnedQuote = {
       id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       suspectId: entry.suspectId,
-      suspectName: SUSPECT_MAP[entry.suspectId].name,
+      suspectName: getSuspect(caseData, entry.suspectId).name,
       text: entry.pinnableQuote.excerpt,
       claimTag: entry.pinnableQuote.claimTag,
       contradictsSuspect: entry.pinnableQuote.contradictsSuspect,
       turnNumber: entry.turn,
     };
-    setPinnedQuotes((prev) => [newPin, ...prev]);
+    setSession((prev) => ({ ...prev, pinnedQuotes: [newPin, ...prev.pinnedQuotes] }));
     playPulseTone('evidence', muted);
   };
 
@@ -240,30 +298,31 @@ export default function App() {
       return;
     }
 
+    const currentQuote = armedQuote && armedQuote.suspectId !== activeSuspect.id ? armedQuote : undefined;
+    const currentEvidence = armedEvidenceId ?? undefined;
+
     const composedMessage =
       finalMessage ||
-      (armedQuote
-        ? `请解释一下，${armedQuote.suspectName}刚才明确供称：“${armedQuote.text}”，这和你的说法完全矛盾！`
-        : armedEvidenceId
-          ? `你看看这份证物【${EVIDENCE_MAP[armedEvidenceId]?.title}】，现在还想继续隐瞒吗？`
+      (currentQuote
+        ? `请解释一下，${currentQuote.suspectName}刚才明确供称：“${currentQuote.text}”，这和你的说法完全矛盾！`
+        : currentEvidence
+          ? `你看看这份证物【${evidenceMap[currentEvidence]?.title}】，现在还想继续隐瞒吗？`
           : '');
 
     if (!composedMessage) return;
 
-    const nextTurn = turn + 1;
-    const currentEvidence = armedEvidenceId ?? undefined;
-    const currentQuote = armedQuote && armedQuote.suspectId !== activeSuspectId ? armedQuote : undefined;
-
+    const nextTurn = session.turn + 1;
     setIsSending(true);
     setInputText('');
     setArmedEvidenceId(null);
     setArmedQuoteId(null);
+    setCenterView('transcript');
     playPulseTone(currentEvidence || currentQuote ? 'evidence' : 'send', muted);
 
     const detectiveEntry: DialogueEntry = {
       id: `det-${nextTurn}-${Date.now()}`,
       turn: nextTurn,
-      suspectId: activeSuspectId,
+      suspectId: activeSuspect.id,
       speaker: 'detective',
       text: composedMessage,
       stance: finalStance,
@@ -271,37 +330,31 @@ export default function App() {
       attachedQuoteId: currentQuote?.id,
     };
 
-    const nextHistory = [...dialogues, detectiveEntry];
-    setDialogues(nextHistory);
-    setTurn(nextTurn);
-
+    const nextHistory = [...session.dialogues, detectiveEntry];
     const beforeMetrics = { ...activeMetrics };
 
+    setSession((prev) => ({
+      ...prev,
+      dialogues: nextHistory,
+      turn: nextTurn,
+    }));
+
     const result = await executeInterrogation({
-      suspectId: activeSuspectId,
+      caseData,
+      suspectId: activeSuspect.id,
       message: composedMessage,
       stance: finalStance,
       evidenceId: currentEvidence,
       pinnedQuote: currentQuote,
       currentMetrics: beforeMetrics,
       currentStatus: activeStatus,
-      unlockedEvidenceIds,
-      revealedFractureKeys,
+      unlockedEvidenceIds: session.unlockedEvidenceIds,
+      revealedFractureKeys: session.revealedFractureKeys,
       history: nextHistory,
       turn: nextTurn,
       llmConfig,
       serverLlmAvailable,
     });
-
-    setMetricsBySuspect((prev) => ({ ...prev, [activeSuspectId]: result.metricsAfter }));
-    setStatusBySuspect((prev) => ({ ...prev, [activeSuspectId]: result.statusAfter }));
-
-    if (result.unlockedEvidenceIds.length > 0) {
-      setUnlockedEvidenceIds((prev) => Array.from(new Set([...prev, ...result.unlockedEvidenceIds])));
-    }
-    if (result.fractureKey) {
-      setRevealedFractureKeys((prev) => Array.from(new Set([...prev, result.fractureKey!])));
-    }
 
     const appendedEntries: DialogueEntry[] = [];
     if (result.fractureTriggered && result.fractureHeadline) {
@@ -312,10 +365,11 @@ export default function App() {
       appendedEntries.push({
         id: `sys-frac-${nextTurn}-${Date.now()}`,
         turn: nextTurn,
-        suspectId: activeSuspectId,
+        suspectId: activeSuspect.id,
         speaker: 'system',
         text: result.fractureHeadline,
         isFracture: true,
+        clashSummary: result.clashSummary,
       });
     } else if (result.lawyerTriggered) {
       playPulseTone('lawyer', muted);
@@ -323,7 +377,7 @@ export default function App() {
       appendedEntries.push({
         id: `sys-law-${nextTurn}-${Date.now()}`,
         turn: nextTurn,
-        suspectId: activeSuspectId,
+        suspectId: activeSuspect.id,
         speaker: 'system',
         text: `${activeSuspect.name} 触发律师熔断红线，已拒绝继续配合审讯！`,
         isLawyerWalkout: true,
@@ -333,7 +387,7 @@ export default function App() {
     appendedEntries.push({
       id: `susp-${nextTurn}-${Date.now()}`,
       turn: nextTurn,
-      suspectId: activeSuspectId,
+      suspectId: activeSuspect.id,
       speaker: 'suspect',
       text: result.reply,
       pinnableQuote: result.pinnableQuote,
@@ -341,51 +395,86 @@ export default function App() {
       bpmSpike: result.metricsAfter.bpm - beforeMetrics.bpm >= 14,
     });
 
-    setDialogues((prev) => [...prev, ...appendedEntries]);
+    speakSuspectLine(result.reply, activeSuspect.voiceProfile, voiceEnabled && !muted);
 
-    setDeltaLogs((prev) => [
-      {
-        id: `log-${nextTurn}-${Date.now()}`,
-        turn: nextTurn,
-        suspectId: activeSuspectId,
-        suspectName: activeSuspect.name,
-        stance: finalStance,
-        triggerType: currentQuote ? 'cross_examine' : currentEvidence ? 'evidence' : 'question',
-        triggerLabel: currentQuote
-          ? `交叉对质(${currentQuote.suspectName}供词)`
-          : currentEvidence
-            ? `证物拍脸(${EVIDENCE_MAP[currentEvidence]?.code})`
-            : '自由盘问',
-        before: beforeMetrics,
-        after: result.metricsAfter,
-        fractureTriggered: result.fractureTriggered,
-        lawyerTriggered: result.lawyerTriggered,
-        unlockedEvidenceIds: result.unlockedEvidenceIds,
-        guardrailNote: result.guardrailNote,
-        engineUsed: result.engineUsed,
-      },
+    const newLog: StateDeltaLog = {
+      id: `log-${nextTurn}-${Date.now()}`,
+      turn: nextTurn,
+      suspectId: activeSuspect.id,
+      suspectName: activeSuspect.name,
+      stance: finalStance,
+      triggerType: currentQuote ? 'cross_examine' : currentEvidence ? 'evidence' : 'question',
+      triggerLabel: currentQuote
+        ? `交叉对质(${currentQuote.suspectName}供词)`
+        : currentEvidence
+          ? `证物拍脸(${evidenceMap[currentEvidence]?.code})`
+          : '自由盘问',
+      before: beforeMetrics,
+      after: result.metricsAfter,
+      fractureTriggered: result.fractureTriggered,
+      lawyerTriggered: result.lawyerTriggered,
+      unlockedEvidenceIds: result.unlockedEvidenceIds,
+      guardrailNote: result.guardrailNote,
+      leakBlockedTerms: result.leakBlockedTerms,
+      engineUsed: result.engineUsed,
+    };
+
+    setSession((prev) => ({
       ...prev,
-    ]);
+      metricsBySuspect: { ...prev.metricsBySuspect, [activeSuspect.id]: result.metricsAfter },
+      statusBySuspect: { ...prev.statusBySuspect, [activeSuspect.id]: result.statusAfter },
+      unlockedEvidenceIds: Array.from(new Set([...prev.unlockedEvidenceIds, ...result.unlockedEvidenceIds])),
+      revealedFractureKeys: result.fractureKey
+        ? Array.from(new Set([...prev.revealedFractureKeys, result.fractureKey]))
+        : prev.revealedFractureKeys,
+      dialogues: [...prev.dialogues, ...appendedEntries],
+      deltaLogs: [newLog, ...prev.deltaLogs],
+    }));
 
     setIsSending(false);
   };
 
+  const handleExportAuditJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      caseNumber: caseData.caseNumber,
+      caseTitle: caseData.title,
+      turnsUsed: session.turn,
+      fracturesUnlocked: session.revealedFractureKeys,
+      evidenceUnlocked: session.unlockedEvidenceIds,
+      isolationMatrix: caseData.suspects.map((s) => ({
+        suspectId: s.id,
+        name: s.name,
+        injectedTruthNodes: s.isolatedKnowledgeIds,
+        forbiddenGuardrailTerms: getForbiddenTermsForSuspect(caseData, s.id),
+      })),
+      deltaAuditLogs: session.deltaLogs,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `alibi-fracture-audit-${caseData.caseNumber}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleSubmitVerdict = () => {
-    const res = evaluateVerdict(verdictForm, {
-      fracturesFound: revealedFractureKeys.length,
-      evidenceUnlocked: unlockedEvidenceIds.length,
+    const res = evaluateVerdict(caseData, verdictForm, {
+      fracturesFound: session.revealedFractureKeys.length,
+      evidenceUnlocked: session.unlockedEvidenceIds.length,
       lawyeredCount,
-      turnsUsed: turn,
+      turnsUsed: session.turn,
     });
     setVerdictResult(res);
     playPulseTone(res.grade === 'S' || res.grade === 'A' ? 'fracture' : 'evidence', muted);
   };
 
   const activeEngineBadge = llmConfig.enabled && llmConfig.apiKey.trim()
-    ? `BYOK LLM · ${llmConfig.model}`
+    ? `BYOK · ${llmConfig.model.split('/').pop()}`
     : serverLlmAvailable
       ? '魔搭服务端实时 LLM'
-      : '离线状态机引擎（零 Key 即玩）';
+      : '离线状态机引擎（零 Key）';
 
   const dangerNearLawyer =
     activeStatus !== 'lawyered_up' &&
@@ -402,31 +491,35 @@ export default function App() {
               <Activity className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-bold tracking-wide text-slate-100">
                   证词裂隙 · AI 嫌疑人审讯局
                 </h1>
-                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-amber-400">
-                  {CASE_META.caseNumber}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setCasePickerOpen(true)}
+                  className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/20"
+                >
+                  <FolderOpen className="h-3 w-3" />
+                  {caseData.caseNumber} · 切换案件 ({CASE_LIBRARY.length})
+                </button>
               </div>
-              <p className="text-xs text-slate-400">{CASE_META.title}</p>
+              <p className="text-xs text-slate-400">{caseData.title}</p>
             </div>
           </div>
 
-          {/* Live HUD telemetry */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <div className="flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-1.5 font-mono">
               <span className="text-slate-400">
-                行动点 <strong className={turnsLeft <= 3 ? 'text-rose-400' : 'text-amber-300'}>{turnsLeft}</strong>/{CASE_META.maxTurns}
+                行动点 <strong className={turnsLeft <= 3 ? 'text-rose-400' : 'text-amber-300'}>{turnsLeft}</strong>/{caseData.maxTurns}
               </span>
               <span className="text-slate-700">|</span>
               <span className="text-slate-400">
-                证物 <strong className="text-sky-300">{unlockedEvidenceIds.length}</strong>/{EVIDENCE_CATALOG.length}
+                证物 <strong className="text-sky-300">{session.unlockedEvidenceIds.length}</strong>/{caseData.evidenceCatalog.length}
               </span>
               <span className="text-slate-700">|</span>
               <span className="text-slate-400">
-                裂隙 <strong className="text-rose-400">{revealedFractureKeys.length}</strong>
+                裂隙 <strong className="text-rose-400">{session.revealedFractureKeys.length}</strong>
               </span>
             </div>
 
@@ -443,16 +536,35 @@ export default function App() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
-              title="配置实时大模型 API 或切换模式"
+              title="配置魔搭 API-Inference 或自定义大模型接口"
             >
               <Settings className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{activeEngineBadge}</span>
+              <span className="hidden xl:inline">{activeEngineBadge}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceEnabled((v) => {
+                  if (v) stopSpeech();
+                  return !v;
+                });
+              }}
+              aria-label={voiceEnabled ? '关闭嫌疑人语音播报' : '开启嫌疑人语音播报'}
+              title={voiceEnabled ? '已开启嫌疑人语音朗读' : '点击开启嫌疑人语音朗读'}
+              className={`rounded-lg border p-1.5 transition-colors ${
+                voiceEnabled
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-700 bg-slate-900 text-slate-400 hover:border-slate-500 hover:text-white'
+              }`}
+            >
+              {voiceEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
             </button>
 
             <button
               type="button"
               onClick={() => setMuted((m) => !m)}
-              aria-label={muted ? '开启音效' : '静音'}
+              aria-label={muted ? '开启脉冲音效' : '静音'}
               className="rounded-lg border border-slate-700 bg-slate-900 p-1.5 text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
             >
               {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
@@ -472,9 +584,8 @@ export default function App() {
 
       {/* Main 3-Column Interrogation Bureau */}
       <main className="mx-auto grid w-full max-w-[1440px] flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-12">
-        {/* LEFT COLUMN: Suspects & Evidence Locker */}
+        {/* LEFT COLUMN */}
         <aside className="flex flex-col gap-4 lg:col-span-3">
-          {/* Suspect Room Switcher */}
           <section className="rounded-2xl border border-slate-800 bg-[#101622]/90 p-3.5">
             <div className="mb-2.5 flex items-center justify-between">
               <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -486,20 +597,20 @@ export default function App() {
                 className="inline-flex items-center gap-1 text-[11px] text-slate-400 transition-colors hover:text-amber-300"
               >
                 <RotateCcw className="h-3 w-3" />
-                重开
+                重开本案
               </button>
             </div>
             <div className="flex flex-col gap-2">
-              {SUSPECTS.map((s) => {
-                const m = metricsBySuspect[s.id];
-                const st = statusBySuspect[s.id];
-                const isSelected = s.id === activeSuspectId;
+              {caseData.suspects.map((s) => {
+                const m = session.metricsBySuspect[s.id] ?? s.initialMetrics;
+                const st = session.statusBySuspect[s.id] ?? 'active';
+                const isSelected = s.id === activeSuspect.id;
                 return (
                   <button
                     key={s.id}
                     type="button"
-                    onClick={() => setActiveSuspectId(s.id)}
-                    className={`group flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-colors ${
+                    onClick={() => setSession((prev) => ({ ...prev, activeSuspectId: s.id }))}
+                    className={`flex flex-col gap-1.5 rounded-xl border p-2.5 text-left transition-colors ${
                       isSelected
                         ? 'border-amber-500/70 bg-amber-500/10'
                         : 'border-slate-800 bg-slate-900/60 hover:border-slate-600'
@@ -541,7 +652,6 @@ export default function App() {
             </div>
           </section>
 
-          {/* Evidence Locker */}
           <section className="flex flex-1 flex-col rounded-2xl border border-slate-800 bg-[#101622]/90 p-3.5">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -549,12 +659,12 @@ export default function App() {
                 物证卷宗（点击装配拍脸）
               </h2>
               <span className="font-mono text-[11px] text-sky-400">
-                {unlockedEvidenceIds.length}/{EVIDENCE_CATALOG.length}
+                {session.unlockedEvidenceIds.length}/{caseData.evidenceCatalog.length}
               </span>
             </div>
             <div className="flex flex-col gap-2 overflow-y-auto pr-1">
-              {EVIDENCE_CATALOG.map((ev) => {
-                const unlocked = unlockedEvidenceIds.includes(ev.id);
+              {caseData.evidenceCatalog.map((ev) => {
+                const unlocked = session.unlockedEvidenceIds.includes(ev.id);
                 const armed = armedEvidenceId === ev.id;
                 if (!unlocked) {
                   return (
@@ -601,13 +711,13 @@ export default function App() {
           </section>
         </aside>
 
-        {/* CENTER COLUMN: Active Interrogation Stage */}
+        {/* CENTER COLUMN */}
         <section className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-[#101622]/90 p-4 lg:col-span-6">
-          {/* Active Suspect Telemetry Header */}
           <div className="grid grid-cols-1 gap-3 border-b border-slate-800 pb-3.5 sm:grid-cols-12">
             <div className="flex items-start gap-3 sm:col-span-7">
               <SuspectPortrait
-                suspectId={activeSuspectId}
+                variant={activeSuspect.portraitVariant}
+                accent={activeSuspect.avatarAccent}
                 stress={activeMetrics.stress}
                 status={activeStatus}
               />
@@ -636,7 +746,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* 3-Metric Psychometric Bars */}
           <div className="grid grid-cols-3 gap-2.5">
             {[
               { label: '冷静度 Calm', val: activeMetrics.calm, color: '#38bdf8' },
@@ -662,114 +771,181 @@ export default function App() {
             ))}
           </div>
 
+          {/* Center View Mode Switcher: Transcript vs Forensic Red-String Graph */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setCenterView('transcript')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-colors ${
+                  centerView === 'transcript'
+                    ? 'bg-slate-800 text-amber-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                审讯实录
+              </button>
+              <button
+                type="button"
+                onClick={() => setCenterView('graph')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-colors ${
+                  centerView === 'graph'
+                    ? 'bg-slate-800 text-rose-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <GitFork className="h-3.5 w-3.5" />
+                红线矛盾图谱
+              </button>
+            </div>
+            <span className="font-mono text-[11px] text-slate-500">
+              隔离切片：{activeSuspect.isolatedKnowledgeIds.join(' · ')}
+            </span>
+          </div>
+
           {dangerNearLawyer && (
             <div className="flex items-center gap-2 rounded-xl border border-rose-500/50 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
               <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
               <span>
                 <strong>律师熔断预警：</strong>
-                {activeSuspect.name} 压力已逼近红线且信任度极低！若继续无硬证强压将触发沉默权锁死，建议切「温和共情」或甩出致命物证/供词！
+                {activeSuspect.name} 压力已逼近红线且信任度极低！建议切「温和共情」或甩出致命物证/跨席供词。
               </span>
             </div>
           )}
 
-          {/* Transcript Stream */}
-          <div className="flex min-h-[300px] flex-1 flex-col gap-3 overflow-y-auto rounded-xl border border-slate-800/80 bg-[#080b10] p-3.5 max-h-[430px]">
-            {activeTranscript.map((entry) => {
-              if (entry.speaker === 'system') {
-                return (
-                  <div
-                    key={entry.id}
-                    className={`fracture-banner rounded-xl px-3.5 py-2.5 text-xs font-semibold ${
-                      entry.isLawyerWalkout
-                        ? 'border-slate-500 bg-slate-800/70 text-rose-300'
-                        : 'bg-rose-500/15 text-rose-200'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      {entry.isLawyerWalkout ? (
-                        <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
-                      ) : (
-                        <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
+          {centerView === 'graph' ? (
+            <ContradictionGraph
+              caseData={caseData}
+              activeSuspectId={activeSuspect.id}
+              metricsBySuspect={session.metricsBySuspect}
+              statusBySuspect={session.statusBySuspect}
+              unlockedEvidenceIds={session.unlockedEvidenceIds}
+              pinnedQuotes={session.pinnedQuotes}
+              onSelectSuspect={(id) => {
+                setSession((prev) => ({ ...prev, activeSuspectId: id }));
+                setCenterView('transcript');
+              }}
+              onArmQuote={(qId) => {
+                const quote = session.pinnedQuotes.find((q) => q.id === qId);
+                if (quote?.contradictsSuspect) {
+                  setSession((prev) => ({ ...prev, activeSuspectId: quote.contradictsSuspect! }));
+                }
+                setArmedQuoteId(qId);
+                setArmedEvidenceId(null);
+                setCenterView('transcript');
+              }}
+            />
+          ) : (
+            <div className="flex min-h-[300px] max-h-[420px] flex-1 flex-col gap-3 overflow-y-auto rounded-xl border border-slate-800/80 bg-[#080b10] p-3.5">
+              {activeTranscript.map((entry) => {
+                if (entry.speaker === 'system') {
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`fracture-banner rounded-xl px-3.5 py-2.5 text-xs ${
+                        entry.isLawyerWalkout
+                          ? 'border-slate-500 bg-slate-800/70 text-rose-300'
+                          : 'bg-rose-500/15 text-rose-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 font-semibold">
+                        {entry.isLawyerWalkout ? (
+                          <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
+                        ) : (
+                          <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
+                        )}
+                        <span>
+                          {entry.isFracture ? '💥 证词裂隙 FRACTURE // ' : '⚖️ 审讯中断 // '}
+                          {entry.text}
+                        </span>
+                      </div>
+                      {entry.clashSummary && (
+                        <div className="mt-2 grid grid-cols-1 gap-1.5 rounded-lg border border-rose-500/30 bg-slate-950/75 p-2 text-[11px] sm:grid-cols-2">
+                          <div className="text-amber-300">
+                            <span className="font-mono text-[10px] text-slate-400">【质证之矛】</span>
+                            <div>{entry.clashSummary.sourceLabel}</div>
+                          </div>
+                          <div className="text-rose-300">
+                            <span className="font-mono text-[10px] text-slate-400">【被击穿伪证】</span>
+                            <div>{entry.clashSummary.targetClaim}</div>
+                          </div>
+                        </div>
                       )}
-                      <span>
-                        {entry.isFracture ? '💥 证词裂隙 FRACTURE // ' : '⚖️ 审讯中断 // '}
-                        {entry.text}
-                      </span>
+                    </div>
+                  );
+                }
+
+                const isDet = entry.speaker === 'detective';
+                const alreadyPinned = Boolean(
+                  entry.pinnableQuote &&
+                    session.pinnedQuotes.some(
+                      (q) => q.claimTag === entry.pinnableQuote?.claimTag && q.suspectId === entry.suspectId,
+                    ),
+                );
+
+                return (
+                  <div key={entry.id} className={`flex flex-col ${isDet ? 'items-end' : 'items-start'}`}>
+                    <div
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                        isDet
+                          ? 'border border-amber-500/40 bg-amber-500/10 text-amber-50'
+                          : 'border border-slate-700/80 bg-slate-900/95 text-slate-100'
+                      }`}
+                    >
+                      <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                        <span className="font-semibold text-slate-300">
+                          {isDet ? '警探（你）' : activeSuspect.name}
+                        </span>
+                        {entry.turn > 0 && <span className="font-mono">T{entry.turn}</span>}
+                        {entry.attachedEvidenceId && (
+                          <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
+                            甩出证物：{evidenceMap[entry.attachedEvidenceId]?.code}
+                          </span>
+                        )}
+                        {entry.attachedQuoteId && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
+                            ⚡ 跨席供词对质
+                          </span>
+                        )}
+                        {entry.bpmSpike && (
+                          <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                            ▲ 心率飙升 {entry.metricsSnapshot?.bpm} BPM
+                          </span>
+                        )}
+                      </div>
+                      <p>{entry.text}</p>
+
+                      {!isDet && entry.pinnableQuote && (
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
+                          <span className="text-[11px] text-amber-300/90">
+                            关键供词：“{entry.pinnableQuote.excerpt}”
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handlePinQuote(entry)}
+                            disabled={alreadyPinned}
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
+                              alreadyPinned
+                                ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                                : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                            }`}
+                          >
+                            <Pin className="h-3 w-3" />
+                            {alreadyPinned ? '已钉入对质板' : '钉入对质板'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
-              }
-
-              const isDet = entry.speaker === 'detective';
-              const alreadyPinned = Boolean(
-                entry.pinnableQuote &&
-                  pinnedQuotes.some(
-                    (q) => q.claimTag === entry.pinnableQuote?.claimTag && q.suspectId === entry.suspectId,
-                  ),
-              );
-
-              return (
-                <div key={entry.id} className={`flex flex-col ${isDet ? 'items-end' : 'items-start'}`}>
-                  <div
-                    className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed ${
-                      isDet
-                        ? 'border border-amber-500/40 bg-amber-500/10 text-amber-50'
-                        : 'border border-slate-700/80 bg-slate-900/95 text-slate-100'
-                    }`}
-                  >
-                    <div className="mb-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                      <span className="font-semibold text-slate-300">
-                        {isDet ? '警探（你）' : activeSuspect.name}
-                      </span>
-                      {entry.turn > 0 && <span className="font-mono">T{entry.turn}</span>}
-                      {entry.attachedEvidenceId && (
-                        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
-                          甩出证物：{EVIDENCE_MAP[entry.attachedEvidenceId]?.code}
-                        </span>
-                      )}
-                      {entry.attachedQuoteId && (
-                        <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">
-                          ⚡ 跨席供词对质
-                        </span>
-                      )}
-                      {entry.bpmSpike && (
-                        <span className="rounded bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
-                          ▲ 心率飙升 {entry.metricsSnapshot?.bpm} BPM
-                        </span>
-                      )}
-                    </div>
-                    <p>{entry.text}</p>
-
-                    {!isDet && entry.pinnableQuote && (
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2">
-                        <span className="text-[11px] text-amber-300/90">
-                          关键供词：“{entry.pinnableQuote.excerpt}”
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handlePinQuote(entry)}
-                          disabled={alreadyPinned}
-                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold transition-colors ${
-                            alreadyPinned
-                              ? 'border border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                              : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
-                          }`}
-                        >
-                          <Pin className="h-3 w-3" />
-                          {alreadyPinned ? '已钉入对质板' : '钉入对质板'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-            <div ref={transcriptEndRef} />
-          </div>
+              })}
+              <div ref={transcriptEndRef} />
+            </div>
+          )}
 
           {/* Interrogation Action Deck */}
           <div className="flex flex-col gap-2.5 border-t border-slate-800 pt-3">
-            {/* Stance selector */}
             <div className="grid grid-cols-3 gap-2">
               {STANCE_CONFIG.map((item) => {
                 const Icon = item.icon;
@@ -793,7 +969,6 @@ export default function App() {
               })}
             </div>
 
-            {/* Quick tactical questions */}
             <div className="flex flex-wrap gap-1.5">
               {activeSuspect.quickQuestions.map((q) => (
                 <button
@@ -808,13 +983,12 @@ export default function App() {
               ))}
             </div>
 
-            {/* Armed confrontation chips */}
             {(armedEvidenceId || armedQuote) && (
               <div className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs">
                 <span className="font-semibold text-amber-300">已装配质证武器：</span>
                 {armedEvidenceId && (
                   <span className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-2 py-0.5 text-sky-200">
-                    物证 {EVIDENCE_MAP[armedEvidenceId]?.code} · {EVIDENCE_MAP[armedEvidenceId]?.title}
+                    物证 {evidenceMap[armedEvidenceId]?.code} · {evidenceMap[armedEvidenceId]?.title}
                     <button
                       type="button"
                       onClick={() => setArmedEvidenceId(null)}
@@ -841,7 +1015,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Free-text Input */}
             <div className="flex items-end gap-2">
               <textarea
                 value={inputText}
@@ -858,7 +1031,7 @@ export default function App() {
                     ? `${activeSuspect.name}已呼叫律师锁死，请切换其他嫌疑人或直接结案`
                     : turnsLeft <= 0
                       ? '行动点已耗尽，请点击右上角「结案指认」提交最终推理'
-                      : `向 ${activeSuspect.name} 提问（也可直接装配左侧证物或右侧供词后按回车甩出对质）`
+                      : `向 ${activeSuspect.name} 提问（也可装配证物/供词后直接按回车甩出对质）`
                 }
                 className="interrogate-input flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:border-amber-500 focus:outline-none disabled:opacity-50"
               />
@@ -880,30 +1053,30 @@ export default function App() {
           </div>
         </section>
 
-        {/* RIGHT COLUMN: Cross-Examination Quote Pinboard & Case Brief */}
+        {/* RIGHT COLUMN */}
         <aside className="flex flex-col gap-4 lg:col-span-3">
-          {/* Pinned Quotes Board */}
           <section className="flex flex-1 flex-col rounded-2xl border border-slate-800 bg-[#101622]/90 p-3.5">
             <div className="mb-2 flex items-center justify-between">
               <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
                 <Pin className="h-3.5 w-3.5 text-rose-400" />
                 跨席供词对质板
               </h2>
-              <span className="font-mono text-[11px] text-rose-300">{pinnedQuotes.length} 条</span>
+              <span className="font-mono text-[11px] text-rose-300">{session.pinnedQuotes.length} 条</span>
             </div>
 
-            {pinnedQuotes.length === 0 ? (
+            {session.pinnedQuotes.length === 0 ? (
               <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 p-5 text-center text-xs text-slate-500">
                 <Pin className="mb-2 h-6 w-6 text-slate-600" />
                 <p className="leading-relaxed">
-                  在审讯记录中点击 <strong className="text-amber-300">「钉入对质板」</strong> 固定关键证言，随后切到另一名嫌疑人甩出拍脸，触发 <strong className="text-rose-300">💥 证词裂隙</strong>！
+                  在审讯记录中点击 <strong className="text-amber-300">「钉入对质板」</strong> 固定关键证言，切换另一名嫌疑人甩出拍脸，触发 <strong className="text-rose-300">💥 证词裂隙</strong>！
                 </p>
               </div>
             ) : (
               <div className="flex flex-col gap-2 overflow-y-auto pr-1">
-                {pinnedQuotes.map((q) => {
-                  const isSameSuspect = q.suspectId === activeSuspectId;
+                {session.pinnedQuotes.map((q) => {
+                  const isSameSuspect = q.suspectId === activeSuspect.id;
                   const isArmed = armedQuoteId === q.id;
+                  const targetHint = q.contradictsSuspect ? getSuspect(caseData, q.contradictsSuspect).name : null;
                   return (
                     <div
                       key={q.id}
@@ -918,9 +1091,22 @@ export default function App() {
                         <span className="font-mono text-slate-500">T{q.turnNumber}</span>
                       </div>
                       <p className="mt-1 leading-relaxed text-slate-200">“{q.text}”</p>
-                      <div className="mt-2 flex items-center justify-between gap-2">
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                         {isSameSuspect ? (
-                          <span className="text-[10px] text-slate-500">请切换其他嫌疑人使用</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (q.contradictsSuspect) {
+                                setSession((prev) => ({ ...prev, activeSuspectId: q.contradictsSuspect! }));
+                                setArmedQuoteId(q.id);
+                                setArmedEvidenceId(null);
+                              }
+                            }}
+                            disabled={!q.contradictsSuspect}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-300 hover:bg-amber-500/20 disabled:opacity-40"
+                          >
+                            {targetHint ? `切至 ${targetHint} 并装配 →` : '请切换其他嫌疑人'}
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -946,40 +1132,107 @@ export default function App() {
             )}
           </section>
 
-          {/* Compact Case Brief & Strategy Tip */}
           <section className="rounded-2xl border border-slate-800 bg-[#101622]/90 p-3.5 text-xs">
-            <h2 className="mb-1.5 font-semibold uppercase tracking-wider text-amber-400">案情简报 · 破局提示</h2>
-            <p className="leading-relaxed text-slate-300">{CASE_META.brief}</p>
+            <h2 className="mb-1.5 font-semibold uppercase tracking-wider text-amber-400">案情简报 · 破局策略</h2>
+            <p className="leading-relaxed text-slate-300">{caseData.brief}</p>
             <div className="mt-2.5 rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 text-[11px] leading-relaxed text-slate-400">
               <strong className="text-slate-200">侦探法则：</strong>
-              先从心理防线最薄弱的 <strong className="text-amber-300">老周</strong> 入手套出巡楼目击 → 钉住供词甩给 <strong className="text-sky-300">陈默</strong> 触发裂隙 → 拿到新目击与物证合围 <strong className="text-rose-300">林知微</strong>！
+              {caseData.strategyHint}
             </div>
           </section>
         </aside>
       </main>
 
-      {/* MODAL 1: Agent Engineering Inspector (for Best Agent Engineering Award) */}
+      {/* MODAL 0: Case Switcher Library */}
+      <ModalDialog
+        open={casePickerOpen}
+        onClose={() => setCasePickerOpen(false)}
+        title="案件卷宗大厅 · 数据驱动多案审讯引擎"
+        subtitle="同一套物理记忆隔离 + 量化状态机 + 反串台护栏内核，无缝驱动不同悬疑案件（每案自动存盘）"
+      >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {CASE_LIBRARY.map((c) => {
+            const isCurrent = c.id === activeCaseId;
+            return (
+              <div
+                key={c.id}
+                className={`flex flex-col justify-between rounded-2xl border p-4 ${
+                  isCurrent ? 'border-amber-400 bg-amber-500/10' : 'border-slate-800 bg-slate-950/80'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between font-mono text-[11px]">
+                    <span className="text-amber-300">{c.caseNumber}</span>
+                    <span className="rounded bg-slate-800 px-2 py-0.5 text-slate-300">{c.difficulty}</span>
+                  </div>
+                  <h2 className="mt-2 text-base font-bold text-slate-100">{c.title}</h2>
+                  <p className="mt-0.5 text-xs text-slate-400">{c.subtitle}</p>
+                  <p className="mt-2 text-xs leading-relaxed text-slate-300">{c.brief}</p>
+                  <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+                    {c.suspects.map((s) => (
+                      <span key={s.id} className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                        {s.name} · {s.role}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => switchCase(c.id)}
+                  className={`mt-4 w-full rounded-xl py-2 text-xs font-bold transition-colors ${
+                    isCurrent
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-500 text-slate-950 hover:bg-amber-400'
+                  }`}
+                >
+                  {isCurrent ? '当前正在审理此案' : '切换进入此案审讯室'}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </ModalDialog>
+
+      {/* MODAL 1: Agent Engineering Inspector */}
       <ModalDialog
         open={inspectorOpen}
         onClose={() => setInspectorOpen(false)}
-        title="Agent 工程观测器 · 记忆隔离与状态机审计"
-        subtitle="实时验证多 Agent 上下文物理隔离边界、真相图谱挂载节点与每次状态跃迁 Delta 日志"
+        title="Agent 工程观测器 · 记忆隔离与防串台护栏审计"
+        subtitle="实时验证多 Agent 真相切片注入边界、防泄露禁词表与逐轮量化状态 Delta 日志"
       >
         <div className="flex flex-col gap-5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3">
+            <div className="flex items-center gap-2 text-emerald-200">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+              <span>
+                <strong>反串台防幻觉护栏已激活：</strong>当前为「{activeSuspect.name}」屏蔽了{' '}
+                <strong>{forbiddenTerms.length}</strong> 个跨角色禁区关键词，实时 LLM 若试图越界泄露将自动拦截。
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportAuditJson}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
+            >
+              <Download className="h-3.5 w-3.5" />
+              导出审计 JSON
+            </button>
+          </div>
+
           <div>
             <h2 className="mb-2 font-semibold text-sky-300">
               1. 当前席位（{activeSuspect.name}）物理记忆隔离矩阵
             </h2>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-              {TRUTH_GRAPH.map((node) => {
-                const injected = node.knownBy.includes(activeSuspectId);
+              {caseData.truthGraph.map((node) => {
+                const injected = node.knownBy.includes(activeSuspect.id);
                 return (
                   <div
                     key={node.id}
                     className={`rounded-lg border p-2.5 ${
                       injected
                         ? 'border-emerald-500/40 bg-emerald-500/10'
-                        : 'border-slate-800 bg-slate-950/70 opacity-70'
+                        : 'border-slate-800 bg-slate-950/70 opacity-75'
                     }`}
                   >
                     <div className="flex items-center justify-between font-mono text-[11px]">
@@ -991,7 +1244,9 @@ export default function App() {
                       </span>
                     </div>
                     <p className="mt-1 text-[11px] text-slate-400">
-                      {injected ? '（为防剧透已脱敏：该 Agent 持有本节点私有记忆切片）' : '（该 Agent 上下文不可见此节点，防止跨角色串台幻觉）'}
+                      {injected
+                        ? '（已脱敏防剧透：该 Agent 持有此节点私有记忆切片）'
+                        : `（上下文物理不可见；运行期护栏拦截 ${node.forbiddenTermsWhenHidden.length} 个禁词）`}
                     </p>
                   </div>
                 );
@@ -1000,14 +1255,16 @@ export default function App() {
           </div>
 
           <div>
-            <h2 className="mb-2 font-semibold text-amber-300">2. 量化状态跃迁与护栏审计日志（最近 {deltaLogs.length} 轮）</h2>
-            {deltaLogs.length === 0 ? (
+            <h2 className="mb-2 font-semibold text-amber-300">
+              2. 量化状态跃迁与护栏审计日志（共 {session.deltaLogs.length} 轮）
+            </h2>
+            {session.deltaLogs.length === 0 ? (
               <p className="rounded-lg border border-slate-800 bg-slate-950 p-4 text-slate-500">
-                尚无审讯记录。发出一轮提问或证物拍脸后，这里将实时记录每一帧心理指标 Delta 与防幻觉仲裁结论。
+                尚无审讯记录。发出一轮提问或交叉对质后，这里将实时记录每一帧心理指标 Delta 与防幻觉仲裁结论。
               </p>
             ) : (
               <div className="flex flex-col gap-2">
-                {deltaLogs.map((log) => (
+                {session.deltaLogs.map((log) => (
                   <div key={log.id} className="rounded-lg border border-slate-800 bg-slate-950/90 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
                       <span className="font-bold text-slate-100">
@@ -1022,6 +1279,11 @@ export default function App() {
                       <span>BPM: {log.before.bpm} → {log.after.bpm}</span>
                     </div>
                     <p className="mt-1 text-[11px] text-emerald-300/90">{log.guardrailNote}</p>
+                    {log.leakBlockedTerms.length > 0 && (
+                      <p className="mt-1 font-mono text-[11px] text-rose-300">
+                        拦截泄露词：{log.leakBlockedTerms.join(', ')}
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -1030,12 +1292,12 @@ export default function App() {
         </div>
       </ModalDialog>
 
-      {/* MODAL 2: Live LLM Engine Configuration */}
+      {/* MODAL 2: Live LLM Engine Settings */}
       <ModalDialog
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         title="AI 审讯引擎配置（双引擎无缝切换）"
-        subtitle="默认零 Key 状态机引擎即点即玩；配置魔搭 API-Inference / DeepSeek / OpenAI 兼容密钥即可激活实时大模型角色扮演 + 真相护栏"
+        subtitle="开箱零 Key 状态机即点即玩；填入魔搭 ModelScope API-Inference / OpenAI 兼容密钥即刻激活实时多 Agent 大模型推理与防串台护栏"
       >
         <div className="flex flex-col gap-4 text-sm">
           <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-700 bg-slate-900/80 p-3.5">
@@ -1071,7 +1333,7 @@ export default function App() {
               />
             </label>
             <label className="flex flex-col gap-1 text-xs">
-              <span className="text-slate-300">API Key（留空则自动使用服务端密钥或本地高拟真状态机引擎）</span>
+              <span className="text-slate-300">API Key（留空自动回退服务端密钥或本地高拟真状态机引擎）</span>
               <input
                 type="password"
                 value={llmConfig.apiKey}
@@ -1088,15 +1350,15 @@ export default function App() {
       <ModalDialog
         open={verdictOpen}
         onClose={() => setVerdictOpen(false)}
-        title="最终结案指认 · 签发逮捕与搜查令"
-        subtitle="请根据你撬出的证词裂隙与物证链条，锁定盗窃「星曜-IV」的真凶、藏匿点与灭证共犯"
+        title={`最终结案指认 · ${caseData.caseNumber}`}
+        subtitle={`请根据已撬出的证词裂隙与物证链条，指认盗窃「${caseData.targetAsset}」的主谋、藏匿点与共犯`}
       >
         {!verdictResult ? (
           <div className="flex flex-col gap-4 text-sm">
             <div>
-              <div className="mb-2 text-xs font-semibold text-amber-300">1. 谁盗走了「星曜-IV」原型芯片？（主谋）</div>
+              <div className="mb-2 text-xs font-semibold text-amber-300">{caseData.verdictConfig.culpritQuestion}</div>
               <div className="grid grid-cols-3 gap-2">
-                {SUSPECTS.map((s) => (
+                {caseData.suspects.map((s) => (
                   <label
                     key={s.id}
                     className={`flex cursor-pointer flex-col rounded-xl border p-3 transition-colors ${
@@ -1120,13 +1382,9 @@ export default function App() {
             </div>
 
             <div>
-              <div className="mb-2 text-xs font-semibold text-amber-300">2. 芯片此刻藏在何处？</div>
+              <div className="mb-2 text-xs font-semibold text-amber-300">{caseData.verdictConfig.hidingSpotQuestion}</div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                {[
-                  { id: 'thermos_liner', label: '银色保温杯底部防磁夹层' },
-                  { id: 'microwave_top', label: '茶水间微波炉顶加密盒' },
-                  { id: 'security_locker', label: '1F 保安室值班柜夹层' },
-                ].map((opt) => (
+                {caseData.verdictConfig.hidingSpotOptions.map((opt) => (
                   <label
                     key={opt.id}
                     className={`flex cursor-pointer items-center rounded-xl border p-3 text-xs font-medium transition-colors ${
@@ -1139,12 +1397,7 @@ export default function App() {
                       type="radio"
                       name="hidingSpot"
                       checked={verdictForm.hidingSpot === opt.id}
-                      onChange={() =>
-                        setVerdictForm({
-                          ...verdictForm,
-                          hidingSpot: opt.id as VerdictSubmission['hidingSpot'],
-                        })
-                      }
+                      onChange={() => setVerdictForm({ ...verdictForm, hidingSpot: opt.id })}
                       className="sr-only"
                     />
                     {opt.label}
@@ -1154,17 +1407,12 @@ export default function App() {
             </div>
 
             <div>
-              <div className="mb-2 text-xs font-semibold text-amber-300">3. 谁协助掩盖或销毁了 7 楼监控？</div>
+              <div className="mb-2 text-xs font-semibold text-amber-300">{caseData.verdictConfig.accompliceQuestion}</div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {[
-                  { id: 'zhou_quan', label: '老周（安保主管）' },
-                  { id: 'chen_mo', label: '陈默（硬件工程师）' },
-                  { id: 'lin_zhiwei', label: '林知微（独立作案）' },
-                  { id: 'none', label: '无共犯/纯设备故障' },
-                ].map((opt) => (
+                {caseData.verdictConfig.accompliceOptions.map((opt) => (
                   <label
                     key={opt.id}
-                    className={`flex cursor-pointer items-center justify-center rounded-xl border p-2.5 text-xs font-medium transition-colors ${
+                    className={`flex cursor-pointer items-center justify-center rounded-xl border p-2.5 text-center text-xs font-medium transition-colors ${
                       verdictForm.accompliceId === opt.id
                         ? 'border-rose-400 bg-rose-500/15 text-rose-100'
                         : 'border-slate-700 bg-slate-900/70 text-slate-300'
@@ -1174,12 +1422,7 @@ export default function App() {
                       type="radio"
                       name="accomplice"
                       checked={verdictForm.accompliceId === opt.id}
-                      onChange={() =>
-                        setVerdictForm({
-                          ...verdictForm,
-                          accompliceId: opt.id as VerdictSubmission['accompliceId'],
-                        })
-                      }
+                      onChange={() => setVerdictForm({ ...verdictForm, accompliceId: opt.id })}
                       className="sr-only"
                     />
                     {opt.label}
@@ -1210,7 +1453,9 @@ export default function App() {
           <div className="flex flex-col gap-4 text-sm">
             <div className="flex items-center justify-between rounded-2xl border border-amber-500/40 bg-slate-950 p-4">
               <div>
-                <div className="font-mono text-xs text-amber-400">DETECTION REPORT // SCORE {verdictResult.score}/100</div>
+                <div className="font-mono text-xs text-amber-400">
+                  DETECTION REPORT // {verdictResult.caseNumber} // SCORE {verdictResult.score}/100
+                </div>
                 <div className="mt-1 text-lg font-bold text-slate-100">{verdictResult.headline}</div>
               </div>
               <div className="flex h-16 w-16 items-center justify-center rounded-xl border-2 border-emerald-400 font-mono text-4xl font-black text-emerald-400">
@@ -1220,21 +1465,21 @@ export default function App() {
 
             <div className="grid grid-cols-3 gap-2 text-xs">
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-                <div className="text-slate-400">锁定真凶</div>
+                <div className="text-slate-400">锁定主谋</div>
                 <div className={`mt-1 font-bold ${verdictResult.culpritCorrect ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {verdictResult.culpritCorrect ? '✓ 命中（林知微）' : '✗ 误判'}
+                  {verdictResult.culpritCorrect ? `✓ ${verdictResult.culpritAnswerLabel}` : '✗ 误判'}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-                <div className="text-slate-400">芯片藏匿点</div>
+                <div className="text-slate-400">赃物藏匿点</div>
                 <div className={`mt-1 font-bold ${verdictResult.hidingSpotCorrect ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {verdictResult.hidingSpotCorrect ? '✓ 命中（保温杯夹层）' : '✗ 误判'}
+                  {verdictResult.hidingSpotCorrect ? `✓ ${verdictResult.hidingSpotAnswerLabel}` : '✗ 误判'}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-                <div className="text-slate-400">灭证共犯</div>
+                <div className="text-slate-400">共犯/内应</div>
                 <div className={`mt-1 font-bold ${verdictResult.accompliceCorrect ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {verdictResult.accompliceCorrect ? '✓ 命中（老周）' : '✗ 误判'}
+                  {verdictResult.accompliceCorrect ? `✓ ${verdictResult.accompliceAnswerLabel}` : '✗ 误判'}
                 </div>
               </div>
             </div>
@@ -1247,11 +1492,22 @@ export default function App() {
             <div className="flex flex-wrap justify-end gap-2 border-t border-slate-800 pt-4">
               <button
                 type="button"
+                onClick={() => {
+                  setVerdictOpen(false);
+                  setCasePickerOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-200 hover:bg-amber-500/20"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                挑战另一案件
+              </button>
+              <button
+                type="button"
                 onClick={resetCase}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 px-4 py-2 text-xs text-slate-200 hover:bg-slate-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                重新开局
+                重开本案
               </button>
               <button
                 type="button"

@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { SUSPECT_MAP, TRUTH_GRAPH } from '../src/engine/case-data';
+import { CASE_AUCTION, CASE_OBSERVATORY } from '../src/engine/cases';
 import {
   buildIsolatedSystemPrompt,
   evaluateVerdict,
+  getSuspect,
   runDeterministicInterrogation,
+  validateMemoryIsolation,
 } from '../src/engine/interrogation-engine';
 
-describe('alibi-fracture multi-agent interrogation engine', () => {
-  it('enforces strict physical memory isolation per suspect prompt', () => {
+describe('alibi-fracture data-driven multi-agent interrogation engine', () => {
+  it('enforces strict physical memory isolation per suspect prompt (Case 01)', () => {
+    const chen = getSuspect(CASE_OBSERVATORY, 'chen_mo');
     const chenPrompt = buildIsolatedSystemPrompt({
+      caseData: CASE_OBSERVATORY,
       suspectId: 'chen_mo',
       message: '你在哪？',
       stance: 'empathy',
-      currentMetrics: SUSPECT_MAP.chen_mo.initialMetrics,
+      currentMetrics: chen.initialMetrics,
       currentStatus: 'active',
       unlockedEvidenceIds: ['ev_power_log'],
       revealedFractureKeys: [],
@@ -20,24 +24,43 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
       turn: 1,
     });
 
-    // Chen Mo knows T1, T2, T3, and MUST NOT see T4/T5/T6/T7/T8 details
     expect(chenPrompt).toContain('[T1 ');
     expect(chenPrompt).toContain('[T3 ');
     expect(chenPrompt).not.toContain('[T4 ');
     expect(chenPrompt).not.toContain('防磁夹层');
     expect(chenPrompt).not.toContain('3 万元');
-
-    const isolatedIds = TRUTH_GRAPH.filter((n) => !n.knownBy.includes('chen_mo')).map((n) => n.id);
-    expect(isolatedIds).toEqual(['T4', 'T5', 'T6', 'T7', 'T8']);
   });
 
-  it('completes the full cross-examination fracture chain to S-grade verdict', () => {
-    // Step 1: Ask Zhou Quan about patrol -> unlocks pinnable quote about Chen Mo
+  it('catches and blocks cross-agent memory leaks in live LLM responses', () => {
+    // Chen Mo is physically isolated from T5 (防磁夹层) and T7 (3万元)
+    const leak = validateMemoryIsolation(
+      CASE_OBSERVATORY,
+      'chen_mo',
+      '我知道林知微把芯片藏在防磁夹层里，还转了3万元给老周！',
+    );
+    expect(leak.passed).toBe(false);
+    expect(leak.leakedTerms).toContain('防磁夹层');
+    expect(leak.leakedTerms).toContain('3万元');
+
+    const safe = validateMemoryIsolation(
+      CASE_OBSERVATORY,
+      'chen_mo',
+      '23:39 我从茶水间出来，确实看到林知微抱着个保温杯走向 702。',
+    );
+    expect(safe.passed).toBe(true);
+  });
+
+  it('completes full Case 01 cross-examination fracture chain to Grade S', () => {
+    const zhou = getSuspect(CASE_OBSERVATORY, 'zhou_quan');
+    const chen = getSuspect(CASE_OBSERVATORY, 'chen_mo');
+    const lin = getSuspect(CASE_OBSERVATORY, 'lin_zhiwei');
+
     const r1 = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
       suspectId: 'zhou_quan',
       message: '23:35 你巡楼在配电间看见陈默了吗？',
       stance: 'empathy',
-      currentMetrics: SUSPECT_MAP.zhou_quan.initialMetrics,
+      currentMetrics: zhou.initialMetrics,
       currentStatus: 'active',
       unlockedEvidenceIds: ['ev_power_log', 'ev_broken_mug', 'ev_code_0419'],
       revealedFractureKeys: [],
@@ -47,8 +70,8 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
     expect(r1.fractureTriggered).toBe(true);
     expect(r1.pinnableQuote?.claimTag).toBe('zhou_saw_chen_power_room');
 
-    // Step 2: Cross-examine Chen Mo with Zhou's pinned quote -> unlocks EV-04 + Lin thermos sighting quote
     const r2 = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
       suspectId: 'chen_mo',
       message: '老周亲眼看见你从配电间出来！',
       stance: 'ambush',
@@ -61,7 +84,7 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
         contradictsSuspect: 'chen_mo',
         turnNumber: 1,
       },
-      currentMetrics: SUSPECT_MAP.chen_mo.initialMetrics,
+      currentMetrics: chen.initialMetrics,
       currentStatus: 'active',
       unlockedEvidenceIds: ['ev_power_log', 'ev_broken_mug', 'ev_code_0419'],
       revealedFractureKeys: [r1.fractureKey!],
@@ -72,8 +95,8 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
     expect(r2.unlockedEvidenceIds).toContain('ev_usb_mining');
     expect(r2.pinnableQuote?.claimTag).toBe('chen_saw_lin_thermos');
 
-    // Step 3: Cross-examine Lin Zhiwei with Chen Mo's thermos quote -> unlocks EV-07 X-ray warrant
     const r3 = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
       suspectId: 'lin_zhiwei',
       message: '陈默 23:39 看见你抱着保温杯去了 702！',
       stance: 'pressure',
@@ -86,7 +109,7 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
         contradictsSuspect: 'lin_zhiwei',
         turnNumber: 2,
       },
-      currentMetrics: SUSPECT_MAP.lin_zhiwei.initialMetrics,
+      currentMetrics: lin.initialMetrics,
       currentStatus: 'active',
       unlockedEvidenceIds: ['ev_power_log', 'ev_broken_mug', 'ev_code_0419', 'ev_usb_mining'],
       revealedFractureKeys: [r1.fractureKey!, r2.fractureKey!],
@@ -96,26 +119,90 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
     expect(r3.fractureTriggered).toBe(true);
     expect(r3.unlockedEvidenceIds).toContain('ev_thermos_xray');
 
-    // Step 4: Evaluate final verdict -> Grade S
     const verdict = evaluateVerdict(
-      {
-        culpritId: 'lin_zhiwei',
-        hidingSpot: 'thermos_liner',
-        accompliceId: 'zhou_quan',
-      },
-      {
-        fracturesFound: 3,
-        evidenceUnlocked: 6,
-        lawyeredCount: 0,
-        turnsUsed: 4,
-      },
+      CASE_OBSERVATORY,
+      { culpritId: 'lin_zhiwei', hidingSpot: 'thermos_liner', accompliceId: 'zhou_quan' },
+      { fracturesFound: 3, evidenceUnlocked: 6, lawyeredCount: 0, turnsUsed: 4 },
     );
     expect(verdict.grade).toBe('S');
     expect(verdict.score).toBeGreaterThanOrEqual(90);
   });
 
+  it('completes full Case 02 (Auction House) fracture chain with same data-driven engine', () => {
+    const akai = getSuspect(CASE_AUCTION, 'a_kai');
+    const shen = getSuspect(CASE_AUCTION, 'shen_qingdai');
+    const lu = getSuspect(CASE_AUCTION, 'lu_chenzhou');
+
+    // Step 1: Break A Kai with fire log -> unlocks smoke wand + implicates Lu
+    const r1 = runDeterministicInterrogation({
+      caseData: CASE_AUCTION,
+      suspectId: 'a_kai',
+      message: '8 秒垂直烟雾曲线根本不是受潮！',
+      stance: 'pressure',
+      evidenceId: 'au_fire_log',
+      currentMetrics: akai.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: ['au_fire_log', 'au_uv_fake', 'au_access_card'],
+      revealedFractureKeys: [],
+      history: [],
+      turn: 1,
+    });
+    expect(r1.fractureTriggered).toBe(true);
+    expect(r1.unlockedEvidenceIds).toContain('au_smoke_wand');
+
+    // Step 2: Break Shen Qingdai with UV fake pigment -> reveals tube + turpentine clue
+    const r2 = runDeterministicInterrogation({
+      caseData: CASE_AUCTION,
+      suspectId: 'shen_qingdai',
+      message: '展柜赝品底边有未干普鲁士蓝，谁用了你的松节油？',
+      stance: 'empathy',
+      evidenceId: 'au_uv_fake',
+      currentMetrics: shen.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: ['au_fire_log', 'au_uv_fake', 'au_access_card', 'au_smoke_wand'],
+      revealedFractureKeys: [r1.fractureKey!],
+      history: [],
+      turn: 2,
+    });
+    expect(r2.fractureTriggered).toBe(true);
+    expect(r2.pinnableQuote?.claimTag).toBe('shen_saw_lu_tube');
+
+    // Step 3: Cross-examine Lu Chenzhou with Shen's sighting -> unlocks AU-06 umbrella tube warrant
+    const r3 = runDeterministicInterrogation({
+      caseData: CASE_AUCTION,
+      suspectId: 'lu_chenzhou',
+      message: '沈青黛亲眼看见你提着铝管伞筒进库房，还用松节油搓蓝渍！',
+      stance: 'ambush',
+      pinnedQuote: {
+        id: 'pin-au-1',
+        suspectId: 'shen_qingdai',
+        suspectName: '沈青黛',
+        text: r2.pinnableQuote!.excerpt,
+        claimTag: r2.pinnableQuote!.claimTag,
+        contradictsSuspect: 'lu_chenzhou',
+        turnNumber: 2,
+      },
+      currentMetrics: lu.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: ['au_fire_log', 'au_uv_fake', 'au_access_card', 'au_smoke_wand'],
+      revealedFractureKeys: [r1.fractureKey!, r2.fractureKey!],
+      history: [],
+      turn: 3,
+    });
+    expect(r3.fractureTriggered).toBe(true);
+    expect(r3.unlockedEvidenceIds).toContain('au_umbrella_tube');
+
+    const verdict = evaluateVerdict(
+      CASE_AUCTION,
+      { culpritId: 'lu_chenzhou', hidingSpot: 'vip_umbrella_tube', accompliceId: 'a_kai' },
+      { fracturesFound: 3, evidenceUnlocked: 5, lawyeredCount: 0, turnsUsed: 4 },
+    );
+    expect(verdict.grade).toBe('S');
+  });
+
   it('triggers lawyer meltdown when stress exceeds threshold and trust is depleted', () => {
     const meltdown = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
       suspectId: 'chen_mo',
       message: '少废话，承认是你干的！',
       stance: 'ambush',
@@ -129,8 +216,8 @@ describe('alibi-fracture multi-agent interrogation engine', () => {
     expect(meltdown.lawyerTriggered).toBe(true);
     expect(meltdown.statusAfter).toBe('lawyered_up');
 
-    // Subsequent interrogation must remain locked
     const followUp = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
       suspectId: 'chen_mo',
       message: '我们再聊聊',
       stance: 'empathy',
