@@ -101,6 +101,46 @@ export function SuspectPortrait({ variant, accent, stress, status }: SuspectPort
           </>
         )}
 
+        {variant === 'cooling_tech' && (
+          <>
+            <path d="M15 86 C17 65, 30 60, 44 60 C58 60, 71 65, 73 86 Z" fill="#172554" />
+            <path d="M32 62 L44 76 L56 62" fill="none" stroke="#38bdf8" strokeWidth="1.6" />
+            <rect x="52" y="68" width="9" height="6" rx="1.2" fill="#38bdf8" fillOpacity="0.85" />
+            <ellipse cx="44" cy="40" rx="14.5" ry="16.5" fill="#cbd5e1" />
+            <path d="M28 35 C29 21, 59 21, 60 35 C55 27, 34 27, 28 35 Z" fill="#0f172a" />
+            <rect x="29" y="34" width="30" height="8" rx="3" fill="#0284c7" fillOpacity="0.28" stroke="#38bdf8" strokeWidth="1.3" />
+            <circle cx="38" cy="39" r="1.7" fill="#0f172a" />
+            <circle cx="50" cy="39" r="1.7" fill="#0f172a" />
+          </>
+        )}
+
+        {variant === 'ops_lead' && (
+          <>
+            <path d="M14 86 C16 64, 30 59, 44 59 C58 59, 72 64, 74 86 Z" fill="#0f172a" />
+            <path d="M36 60 L44 74 L52 60" fill="#1e293b" stroke="#38bdf8" strokeWidth="1.3" />
+            <ellipse cx="44" cy="40" rx="15" ry="17" fill="#d1d5db" />
+            <path d="M28 34 C29 20, 59 20, 60 34 C54 27, 34 27, 28 34 Z" fill="#1e293b" />
+            <path d="M27 39 C24 39, 24 47, 29 47" fill="none" stroke="#38bdf8" strokeWidth="2.2" />
+            <path d="M29 47 Q34 52 40 51" fill="none" stroke="#38bdf8" strokeWidth="1.4" />
+            <circle cx="38" cy="40" r="1.8" fill="#0f172a" />
+            <circle cx="50" cy="40" r="1.8" fill="#0f172a" />
+          </>
+        )}
+
+        {variant === 'ai_researcher' && (
+          <>
+            <path d="M16 86 C18 65, 30 60, 44 60 C58 60, 70 65, 72 86 Z" fill="#18181b" />
+            <rect x="35" y="57" width="18" height="10" rx="3" fill="#27272a" stroke="#f43f5e" strokeWidth="1" />
+            <ellipse cx="44" cy="39" rx="14.5" ry="17.5" fill="#e2e8f0" />
+            <path d="M28 37 C28 19, 60 19, 60 37 C56 26, 36 25, 28 37 Z" fill="#09090b" />
+            <circle cx="38" cy="39" r="4.2" fill="none" stroke="#64748b" strokeWidth="1.4" />
+            <circle cx="50" cy="39" r="4.2" fill="none" stroke="#64748b" strokeWidth="1.4" />
+            <line x1="42.2" y1="39" x2="45.8" y2="39" stroke="#64748b" strokeWidth="1.4" />
+            <circle cx="38" cy="39" r="1.5" fill="#0f172a" />
+            <circle cx="50" cy="39" r="1.5" fill="#0f172a" />
+          </>
+        )}
+
         {highStress ? (
           <>
             <line x1="34" y1="34" x2="41" y2="36" stroke="#0f172a" strokeWidth="1.6" />

@@ -118,14 +118,14 @@ export function EcgMonitor({ bpm, stress, status, spikeKey }: EcgMonitorProps) {
 
   return (
     <div className="rounded-xl border border-slate-700/60 bg-slate-950/90 p-2.5">
-      <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 font-mono">
+      <div className="mb-1.5 flex items-center justify-between gap-1.5 text-xs">
+        <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-mono">
           <span
-            className="inline-block h-2 w-2 rounded-full"
+            className="inline-block h-2 w-2 shrink-0 rounded-full"
             style={{ backgroundColor: color }}
             aria-hidden="true"
           />
-          <span className="text-slate-400">ECG 测谎示波</span>
+          <span className="text-slate-400">ECG 测谎</span>
           <span className="font-bold tabular-nums" style={{ color }}>
             {status === 'lawyered_up' ? 'LOCKED' : `${bpm} BPM`}
           </span>
@@ -133,10 +133,10 @@ export function EcgMonitor({ bpm, stress, status, spikeKey }: EcgMonitorProps) {
         <button
           type="button"
           onClick={() => setPaused((p) => !p)}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-slate-500 hover:text-white"
         >
           {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
-          {paused ? '恢复波形' : '暂停波形'}
+          {paused ? '恢复' : '暂停'}
         </button>
       </div>
       <canvas

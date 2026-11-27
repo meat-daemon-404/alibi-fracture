@@ -993,19 +993,22 @@ export default function App() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             {[
-              { label: '冷静度 Calm', val: activeMetrics.calm, color: '#38bdf8' },
-              { label: '信任度 Trust', val: activeMetrics.trust, color: '#10b981' },
+              { label: '冷静度', en: 'Calm', val: activeMetrics.calm, color: '#38bdf8' },
+              { label: '信任度', en: 'Trust', val: activeMetrics.trust, color: '#10b981' },
               {
-                label: '谎言压力 Stress',
+                label: '谎言压力',
+                en: 'Stress',
                 val: activeMetrics.stress,
                 color: activeMetrics.stress >= 70 ? '#f43f5e' : '#f59e0b',
               },
             ].map((bar) => (
-              <div key={bar.label} className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">{bar.label}</span>
+              <div key={bar.label} className="rounded-xl border border-slate-800 bg-slate-950/70 px-2.5 py-2 sm:px-3">
+                <div className="flex items-center justify-between gap-1 text-[11px]">
+                  <span className="whitespace-nowrap text-slate-400">
+                    {bar.label} <span className="hidden sm:inline">{bar.en}</span>
+                  </span>
                   <span className="font-mono font-bold text-slate-100 tabular-nums">{bar.val}</span>
                 </div>
                 <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -1019,34 +1022,34 @@ export default function App() {
           </div>
 
           {/* Center View Mode Switcher: Transcript vs Forensic Red-String Graph */}
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setCenterView('transcript')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors ${
                   centerView === 'transcript'
                     ? 'bg-slate-800 text-amber-300'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <MessageSquareText className="h-3.5 w-3.5" />
+                <MessageSquareText className="h-3.5 w-3.5 shrink-0" />
                 审讯实录
               </button>
               <button
                 type="button"
                 onClick={() => setCenterView('graph')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1 font-medium transition-colors ${
                   centerView === 'graph'
                     ? 'bg-slate-800 text-rose-300'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <GitFork className="h-3.5 w-3.5" />
+                <GitFork className="h-3.5 w-3.5 shrink-0" />
                 红线矛盾图谱
               </button>
             </div>
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="whitespace-nowrap font-mono text-[11px] text-slate-500">
               隔离切片：{activeSuspect.isolatedKnowledgeIds.join(' · ')}
             </span>
           </div>

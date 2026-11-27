@@ -78,7 +78,16 @@ export interface SuspectProfile {
   role: string;
   age: number;
   avatarAccent: string;
-  portraitVariant: 'engineer' | 'intern' | 'security' | 'appraiser' | 'restorer' | 'electrician';
+  portraitVariant:
+    | 'engineer'
+    | 'intern'
+    | 'security'
+    | 'appraiser'
+    | 'restorer'
+    | 'electrician'
+    | 'cooling_tech'
+    | 'ops_lead'
+    | 'ai_researcher';
   voiceProfile: { pitch: number; rate: number };
   badgeCode: string;
   publicAlibi: string;
