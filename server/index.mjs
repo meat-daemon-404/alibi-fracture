@@ -9,6 +9,31 @@ const PORT = Number(process.env.PORT || 7860);
 const LLM_BASE_URL = (process.env.LLM_BASE_URL || 'https://api-inference.modelscope.cn/v1').replace(/\/$/, '');
 const LLM_API_KEY = (process.env.LLM_API_KEY || '').trim();
 const LLM_MODEL = process.env.LLM_MODEL || 'Qwen/Qwen2.5-72B-Instruct';
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX || 30);
+const ipBuckets = new Map();
+
+function checkRateLimit(req) {
+  const rawIp = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+    .split(',')[0]
+    .trim();
+  const now = Date.now();
+  const bucket = ipBuckets.get(rawIp) || [];
+  const fresh = bucket.filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (fresh.length >= RATE_LIMIT_MAX) {
+    ipBuckets.set(rawIp, fresh);
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - fresh[0])) / 1000));
+    return { allowed: false, retryAfterSec };
+  }
+  fresh.push(now);
+  ipBuckets.set(rawIp, fresh);
+  if (ipBuckets.size > 2000) {
+    for (const [k, v] of ipBuckets.entries()) {
+      if (v.every((ts) => now - ts >= RATE_WINDOW_MS)) ipBuckets.delete(k);
+    }
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -50,6 +75,8 @@ const server = http.createServer(async (req, res) => {
     sendJson(res, 200, {
       ok: true,
       app: 'alibi-fracture',
+      version: '2.0.0',
+      rateLimitEnabled: true,
       serverLlmAvailable: Boolean(LLM_API_KEY),
       model: LLM_API_KEY ? LLM_MODEL : null,
     });
@@ -59,6 +86,14 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/interrogate' && req.method === 'POST') {
     if (!LLM_API_KEY) {
       sendJson(res, 503, { error: 'Server LLM_API_KEY not configured' });
+      return;
+    }
+    const rl = checkRateLimit(req);
+    if (!rl.allowed) {
+      sendJson(res, 429, {
+        error: `请求过于频繁，请 ${rl.retryAfterSec} 秒后再试（可先使用零 Key 本地引擎继续审讯）`,
+        retryAfterSec: rl.retryAfterSec,
+      });
       return;
     }
     try {

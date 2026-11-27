@@ -49,6 +49,7 @@ export interface SuspectResponseRule {
   matchQuoteTags?: string[];
   matchEvidenceIds?: string[];
   matchKeywordPattern?: string;
+  allowKeywordOnlyFracture?: boolean;
   requireNonEmpathy?: boolean;
   requireMinStress?: number;
   skipIfFractureRevealed?: string;

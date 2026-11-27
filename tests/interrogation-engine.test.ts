@@ -275,4 +275,40 @@ describe('alibi-fracture data-driven multi-agent interrogation engine', () => {
     expect(followUp.statusAfter).toBe('lawyered_up');
     expect(followUp.reply).toContain('律师');
   });
+
+  it('blocks keyword-only fracture exploits when hard evidence or cross-quote is required', () => {
+    const akai = getSuspect(CASE_AUCTION, 'a_kai');
+    const keywordOnly = runDeterministicInterrogation({
+      caseData: CASE_AUCTION,
+      suspectId: 'a_kai',
+      message: '你是不是收了钱用烟雾测试棒制造误报？',
+      stance: 'pressure',
+      currentMetrics: akai.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: ['au_fire_log', 'au_uv_fake', 'au_access_card'],
+      revealedFractureKeys: [],
+      history: [],
+      turn: 1,
+    });
+    expect(keywordOnly.fractureTriggered).toBe(false);
+    expect(keywordOnly.guardrailNote).toContain('证据锁拦截');
+    expect(keywordOnly.reply).toContain('AU-01');
+    expect(keywordOnly.metricsAfter.stress).toBeGreaterThan(akai.initialMetrics.stress);
+
+    const zhou = getSuspect(CASE_OBSERVATORY, 'zhou_quan');
+    const zhouKeywordOnly = runDeterministicInterrogation({
+      caseData: CASE_OBSERVATORY,
+      suspectId: 'zhou_quan',
+      message: '你是不是收了钱删监控？',
+      stance: 'pressure',
+      currentMetrics: zhou.initialMetrics,
+      currentStatus: 'active',
+      unlockedEvidenceIds: ['ev_power_log', 'ev_broken_mug', 'ev_code_0419'],
+      revealedFractureKeys: [],
+      history: [],
+      turn: 1,
+    });
+    expect(zhouKeywordOnly.fractureTriggered).toBe(false);
+    expect(zhouKeywordOnly.guardrailNote).toContain('证据锁拦截');
+  });
 });

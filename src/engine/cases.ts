@@ -450,6 +450,7 @@ export const CASE_OBSERVATORY: CaseBlueprint = {
           priority: 100,
           matchQuoteTags: ['chen_denies_power_room'],
           matchKeywordPattern: '陈默|配电|23:35|巡楼|扳手|看见谁',
+          allowKeywordOnlyFracture: true,
           skipIfFractureRevealed: 'zq_saw_chen',
           delta: { calm: -12, trust: 8, stress: 16 },
           isFracture: true,
@@ -781,6 +782,12 @@ export const CASE_AUCTION: CaseBlueprint = {
           prompt: '展柜赝品底边有未干的普鲁士蓝颜料，今晚地下室除了修复室，谁用过你的松节油？',
           recommendedStance: 'pressure',
         },
+        {
+          id: 'sq_q3',
+          label: '核查修复室偷印检验报告细节',
+          prompt: '沈女士，你 21:05 到 21:25 一直在修复室整理什么档案？是不是怕某份检验记录被人看到才不敢出门？',
+          recommendedStance: 'empathy',
+        },
       ],
       secretBriefForLLM:
         '你没有偷画，只是私下偷印了一份报告怕修复小失误被追责。21:14你看见陆沉舟提着一只加长铝管伞筒走向恒湿库房，左袖沾有普鲁士蓝颜料；21:19你听见他在盥洗室用松节油猛搓袖口。',
@@ -807,6 +814,16 @@ export const CASE_AUCTION: CaseBlueprint = {
             contradictsSuspect: 'lu_chenzhou',
           },
           guardrailNote: '命中 T2+T4 目击证词，可同时用于追问阿凯手帕去向与正面击穿陆沉舟',
+        },
+        {
+          id: 'sq_probe_report',
+          priority: 50,
+          matchKeywordPattern: '报告|档案|偷印|失误|修复室|门缝|21:05',
+          delta: { calm: -6, trust: 6, stress: 8 },
+          useBaseMod: true,
+          reply:
+            '（耳根微红，低头轻咳一声）……我只是把前天给一幅次级油画做错紫外标注的草稿抽出来重新核了一遍，根本没碰〈星夜草图〉！你若真找到赝品颜料物证给我看，我自然把走廊看见的事全盘托出。',
+          guardrailNote: '温和试探释放修复师心理弱点，提示需出示 AU-02（未干普鲁士蓝物证）触发全面指证',
         },
       ],
     },
@@ -841,6 +858,12 @@ export const CASE_AUCTION: CaseBlueprint = {
           label: '追问电工阿凯与火警关系',
           prompt: '阿凯只是个夜班电工，无缘无故为什么要制造 B1 火警误报？你们俩私下有什么交易？',
           recommendedStance: 'ambush',
+        },
+        {
+          id: 'lc_q3',
+          label: '试探 VIP 寄存架与私人物品',
+          prompt: '封馆前您把随身长柄伞筒寄存在 VIP 19 号架了吗？为什么今晚晴天还随身带加长铝管伞套？',
+          recommendedStance: 'pressure',
         },
       ],
       secretBriefForLLM:
@@ -905,6 +928,16 @@ export const CASE_AUCTION: CaseBlueprint = {
             excerpt: '我承认花 5 万让阿凯测试烟感器，但我没碰过赝品颜料，画也不在我身上！',
           },
           guardrailNote: '命中 T1：迫使陆沉舟承认买通阿凯，仍需沈青黛/阿凯的颜料与伞筒线索钉死',
+        },
+        {
+          id: 'lc_probe_sleeve',
+          priority: 45,
+          matchKeywordPattern: '左袖|松节油|伞筒|寄存|19号|阿凯|交易',
+          delta: { calm: -7, trust: -4, stress: 11 },
+          useBaseMod: true,
+          reply:
+            '（不动声色把左腕往西装袖里缩了半分）拍卖行地下室本来就飘着修复室的松节油味，至于我的典藏雨伞，晴天备着防骤雨很奇怪吗？拿不出人证物证，恕我拒绝配合无端臆测。',
+          guardrailNote: '触发老辣反击与轻度心理波动：需出示阿凯/沈青黛钉选证词或蓝渍手帕正面破防',
         },
       ],
     },
@@ -1116,6 +1149,12 @@ export const CASE_SUPERCOMPUTER: CaseBlueprint = {
           prompt: '冷备柜门把上有淡蓝色氟化液滴。02:15 谁提着沉重工具箱、袖口沾着蓝液走出冷备区？别替偷盘贼背失职黑锅！',
           recommendedStance: 'empathy',
         },
+        {
+          id: 'zl_q2',
+          label: '核查中控台 3 分钟未响应日志',
+          prompt: '02:10 高温弹窗响了整整 3 分钟都没人点确认，随后日志还被手动清除了——赵班长，你在值班室到底在干嘛？',
+          recommendedStance: 'pressure',
+        },
       ],
       secretBriefForLLM:
         '你因值班打盹漏看前3分钟弹窗并私删未响应日志，但02:15亲眼看见顾言提黑色防静电工具箱、袖口沾淡蓝色氟化液走出冷备区。',
@@ -1143,6 +1182,16 @@ export const CASE_SUPERCOMPUTER: CaseBlueprint = {
           },
           guardrailNote: '命中 T3 节点，释放针对顾言工具箱与氟化液袖口的致命供词',
         },
+        {
+          id: 'zl_probe_log',
+          priority: 50,
+          matchKeywordPattern: '弹窗|日志|清除|值班室|中控|3分钟|卡顿',
+          delta: { calm: -8, trust: 4, stress: 11 },
+          useBaseMod: true,
+          reply:
+            '（指节敲桌频率明显加快，喉结微动）中控台老版本软件偶发卡死很正常，我重启清缓存不算违规！你要查偷盘的贼，先把冷备柜门上的物证拿出来给我看，我好帮你回忆 02:15 谁路过！',
+          guardrailNote: '捕获失职防御微表情：提示出示 SC-02（淡蓝氟化液滴物证）迫使其坦白目击',
+        },
       ],
     },
     {
@@ -1168,6 +1217,12 @@ export const CASE_SUPERCOMPUTER: CaseBlueprint = {
           label: '检查脚边防静电工具箱与右袖口',
           prompt: '顾博士，你脚边那个黑色防静电工具箱挺沉啊，右袖口上是不是还留着 4 号柜的氟化液荧光？',
           recommendedStance: 'pressure',
+        },
+        {
+          id: 'gy_q2',
+          label: '核对 02:08 液冷阀杆外借去向',
+          prompt: '你自称连液冷阀长什么样都不知道，那 02:08 是谁在泵站借走了防静电六角阀杆？',
+          recommendedStance: 'ambush',
         },
       ],
       secretBriefForLLM:
@@ -1211,6 +1266,16 @@ export const CASE_SUPERCOMPUTER: CaseBlueprint = {
             excerpt: '我承认下过 B2，但脚边这个黑色防静电工具箱里只有普通螺丝刀！',
           },
           guardrailNote: '跨席铁证击穿伪证，触发肢体破绽，解锁终极搜查令 SC-04',
+        },
+        {
+          id: 'gy_probe_toolbox',
+          priority: 45,
+          matchKeywordPattern: '工具箱|袖口|氟化液|阀杆|泵站|终端室|loss',
+          delta: { calm: -7, trust: -4, stress: 11 },
+          useBaseMod: true,
+          reply:
+            '（推了推无框眼镜，神情从容却用脚跟护住工具箱侧壁）工具箱里是我自己的硬件调试卡，至于 B2 机房的阀杆和氟化液，我是算法研究员根本碰不着。拿不出旁证或转账物证，别浪费双方时间。',
+          guardrailNote: '高智商心理防御：需先从许哲或赵凛撬出跨席供词/SC-03 才可击破顾言',
         },
       ],
     },

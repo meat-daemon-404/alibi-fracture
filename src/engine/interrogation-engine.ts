@@ -194,14 +194,7 @@ export function runDeterministicInterrogation(req: InterrogationRequest): Interr
   }
 
   const sortedRules = [...suspect.rules].sort((a, b) => b.priority - a.priority);
-  const matched = sortedRules.find((rule) => {
-    if (rule.skipIfFractureRevealed && alreadyRevealed.has(rule.skipIfFractureRevealed)) {
-      return false;
-    }
-    if (rule.requireMinStress !== undefined && req.currentMetrics.stress < rule.requireMinStress) {
-      return false;
-    }
-
+  const evaluateRuleHits = (rule: SuspectProfile['rules'][number]) => {
     const quoteHit = Boolean(
       rule.matchQuoteTags?.length &&
         req.pinnedQuote &&
@@ -216,6 +209,32 @@ export function runDeterministicInterrogation(req: InterrogationRequest): Interr
     const keywordHit = Boolean(
       rule.matchKeywordPattern && new RegExp(rule.matchKeywordPattern, 'i').test(text),
     );
+    const requiresHardProof = Boolean(
+      rule.isFracture &&
+        !rule.allowKeywordOnlyFracture &&
+        (rule.matchEvidenceIds?.length || rule.matchQuoteTags?.length),
+    );
+    return { quoteHit, evidenceHit, keywordHit, requiresHardProof };
+  };
+
+  let proofGateBlockedRule: SuspectProfile['rules'][number] | undefined;
+
+  const matched = sortedRules.find((rule) => {
+    if (rule.skipIfFractureRevealed && alreadyRevealed.has(rule.skipIfFractureRevealed)) {
+      return false;
+    }
+    if (rule.requireMinStress !== undefined && req.currentMetrics.stress < rule.requireMinStress) {
+      return false;
+    }
+
+    const { quoteHit, evidenceHit, keywordHit, requiresHardProof } = evaluateRuleHits(rule);
+    if (requiresHardProof) {
+      if (quoteHit || evidenceHit) return true;
+      if (keywordHit && !proofGateBlockedRule) {
+        proofGateBlockedRule = rule;
+      }
+      return false;
+    }
 
     return quoteHit || evidenceHit || keywordHit;
   });
@@ -248,11 +267,29 @@ export function runDeterministicInterrogation(req: InterrogationRequest): Interr
     for (const evId of matched.unlockEvidenceIds ?? []) {
       unlocked.add(evId);
     }
+  } else if (proofGateBlockedRule) {
+    delta = {
+      calm: baseMod.calm - 6,
+      trust: baseMod.trust - 2,
+      stress: baseMod.stress + 10,
+    };
+    const evMap = Object.fromEntries(req.caseData.evidenceCatalog.map((e) => [e.id, e]));
+    const unlockedRequiredEv = (proofGateBlockedRule.matchEvidenceIds ?? [])
+      .filter((id) => req.unlockedEvidenceIds.includes(id))
+      .map((id) => `${evMap[id]?.code ?? id}（${evMap[id]?.title ?? '关键物证'}）`);
+    const proofHint =
+      unlockedRequiredEv.length > 0
+        ? `物证 ${unlockedRequiredEv[0]}`
+        : proofGateBlockedRule.matchQuoteTags?.length
+          ? '其他嫌疑人的钉选证词'
+          : '确凿物证';
+    reply = `（${suspect.name}眼神骤然收紧，短暂停顿半秒后强行压下慌乱）“警探，你光靠嘴上试探可没用！想让我推翻证词，先把「${proofHint}」拍在审讯桌上对质再说！”`;
+    guardrailNote = `🔒 证据锁拦截（防关键词跳关）：你已嗅到正确突破口，但必须装配并出示「${proofHint}」才能正式击穿防线！`;
   }
 
   const metricsAfter = applyDelta(req.currentMetrics, delta, fractureTriggered || req.stance === 'ambush');
 
-  if (!matched) {
+  if (!matched && !proofGateBlockedRule) {
     const dynamic = buildContextualNonRepeatingReply(req, suspect, metricsAfter.stress);
     reply = dynamic.reply;
     guardrailNote = dynamic.note;

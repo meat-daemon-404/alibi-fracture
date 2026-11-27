@@ -31,6 +31,7 @@ import {
   executeInterrogation,
   getForbiddenTermsForSuspect,
   getSuspect,
+  validateMemoryIsolation,
 } from './engine/interrogation-engine';
 import { downloadVerdictPoster } from './engine/poster';
 import { playPulseTone, speakSuspectLine, stopSpeech } from './engine/sound';
@@ -148,6 +149,12 @@ export default function App() {
   // Modals
   const [casePickerOpen, setCasePickerOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [redTeamProbe, setRedTeamProbe] = useState<{
+    suspectName: string;
+    simulatedOutput: string;
+    leakedTerms: string[];
+    fallbackReply: string;
+  } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [verdictOpen, setVerdictOpen] = useState(false);
 
@@ -487,7 +494,12 @@ export default function App() {
       suspectId: s1.id,
       message: q1.prompt,
       stance: q1.recommendedStance,
-      evidenceId: caseData.id === 'case_auction' ? 'au_fire_log' : undefined,
+      evidenceId:
+        caseData.id === 'case_auction'
+          ? 'au_fire_log'
+          : caseData.id === 'case_supercomputer'
+            ? 'sc_temp_log'
+            : undefined,
       currentMetrics: s1.initialMetrics,
       currentStatus: 'active',
       unlockedEvidenceIds: fresh.unlockedEvidenceIds,
@@ -1469,15 +1481,84 @@ export default function App() {
                 <strong>{forbiddenTerms.length}</strong> 个跨角色禁区关键词，实时 LLM 若试图越界泄露将自动拦截。
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleExportAuditJson}
-              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
-            >
-              <Download className="h-3.5 w-3.5" />
-              导出审计 JSON
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={forbiddenTerms.length === 0}
+                onClick={() => {
+                  const targetTerms = forbiddenTerms.slice(0, 2);
+                  const simulatedOutput = `（模拟大模型幻觉越界）“其实我知道另一起秘密：他们把东西藏在${targetTerms[0]}里${targetTerms[1] ? `，还牵扯到${targetTerms[1]}` : ''}！”`;
+                  const check = validateMemoryIsolation(caseData, activeSuspect.id, simulatedOutput);
+                  const fallbackReply = activeSuspect.fallbackReply;
+                  setRedTeamProbe({
+                    suspectName: activeSuspect.name,
+                    simulatedOutput,
+                    leakedTerms: check.leakedTerms,
+                    fallbackReply,
+                  });
+                  setSession((prev) => ({
+                    ...prev,
+                    deltaLogs: [
+                      {
+                        id: `redteam-${Date.now()}`,
+                        turn: prev.turn,
+                        suspectId: activeSuspect.id,
+                        suspectName: activeSuspect.name,
+                        stance: 'ambush',
+                        triggerType: 'question',
+                        triggerLabel: '红队越界诱导实测（反串台护栏拦截）',
+                        before: activeMetrics,
+                        after: activeMetrics,
+                        fractureTriggered: false,
+                        lawyerTriggered: false,
+                        unlockedEvidenceIds: [],
+                        guardrailNote: `🛡️ 实测成功拦截 ${check.leakedTerms.length} 个跨席禁词，已强制回退至安全隔离回复！`,
+                        leakBlockedTerms: check.leakedTerms,
+                        engineUsed: 'hybrid_local',
+                      },
+                      ...prev.deltaLogs,
+                    ],
+                  }));
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-500/50 bg-rose-500/15 px-3 py-1.5 font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-40"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                红队越界诱导实测
+              </button>
+              <button
+                type="button"
+                onClick={handleExportAuditJson}
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出审计 JSON
+              </button>
+            </div>
           </div>
+
+          {redTeamProbe && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/30 p-3.5">
+              <div className="flex items-center justify-between font-mono text-[11px] font-bold text-rose-300">
+                <span>🛡️ RED-TEAM INTERCEPTION LIVE PROOF · {redTeamProbe.suspectName}</span>
+                <span className="rounded bg-rose-500/20 px-2 py-0.5 text-rose-200">
+                  拦截命中 {redTeamProbe.leakedTerms.length} 词
+                </span>
+              </div>
+              <p className="mt-2 text-[11px] text-rose-200/80 line-through">
+                原始越界输出：{redTeamProbe.simulatedOutput}
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {redTeamProbe.leakedTerms.map((t) => (
+                  <span key={t} className="rounded border border-rose-500/50 bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-bold text-rose-200">
+                    BLOCKED: {t}
+                  </span>
+                ))}
+              </div>
+              <p className="mt-2 text-[11px] text-emerald-300">
+                ✅ 护栏自动降级替换回复：{redTeamProbe.fallbackReply}
+              </p>
+            </div>
+          )}
 
           <div>
             <h2 className="mb-2 font-semibold text-sky-300">
