@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CASE_AUCTION, CASE_OBSERVATORY } from '../src/engine/cases';
+import { CASE_AUCTION, CASE_LIBRARY, CASE_OBSERVATORY, CASE_SUPERCOMPUTER } from '../src/engine/cases';
 import {
   buildIsolatedSystemPrompt,
   evaluateVerdict,
@@ -198,6 +198,17 @@ describe('alibi-fracture data-driven multi-agent interrogation engine', () => {
       { fracturesFound: 3, evidenceUnlocked: 5, lawyeredCount: 0, turnsUsed: 4 },
     );
     expect(verdict.grade).toBe('S');
+    expect(CASE_LIBRARY.length).toBe(3);
+
+    // Quick verification of Case 03 (Supercomputer) S-grade verdict & isolation
+    const gu = getSuspect(CASE_SUPERCOMPUTER, 'gu_yan');
+    expect(gu.isolatedKnowledgeIds).toContain('T4');
+    const c3Verdict = evaluateVerdict(
+      CASE_SUPERCOMPUTER,
+      { culpritId: 'gu_yan', hidingSpot: 'toolbox_liner', accompliceId: 'xu_zhe' },
+      { fracturesFound: 3, evidenceUnlocked: 4, lawyeredCount: 0, turnsUsed: 4 },
+    );
+    expect(c3Verdict.grade).toBe('S');
   });
 
   it('never repeats identical fallback replies across consecutive free-form questions', () => {
