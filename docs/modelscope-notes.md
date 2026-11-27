@@ -2,7 +2,7 @@
 
 - **作品名称**：证词裂隙：AI 嫌疑人审讯局（Alibi Fracture）
 - **参赛方向**：AI 游戏作品 / AI 原生玩法与 Agent 工程实践
-- **作品试玩链接**：`[部署魔搭创空间后替换为 https://modelscope.cn/studios/sunzihang39/alibi-fracture]`
+- **作品试玩链接**：https://modelscope.cn/studios/sunzihang39/alibi-fracture
 - **演示视频**：`[录制 1–3 分钟实机试玩后贴入链接]`
 
 ## 1. 创意与玩法
