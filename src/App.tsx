@@ -194,14 +194,15 @@ export default function App() {
       });
   }, []);
 
-  // Auto-persist progress per case
+  // Persist complete turns, not the optimistic question awaiting its reply.
   useEffect(() => {
+    if (isSending) return;
     try {
       localStorage.setItem(`af_session_v2_${activeCaseId}`, JSON.stringify(session));
     } catch {
       // ignore storage quota errors
     }
-  }, [activeCaseId, session]);
+  }, [activeCaseId, session, isSending]);
 
   const evidenceMap = useMemo(
     () => Object.fromEntries(caseData.evidenceCatalog.map((e) => [e.id, e])),
@@ -240,7 +241,17 @@ export default function App() {
     }
   }, [activeTranscript.length, activeSuspect.id, centerView]);
 
+  // A case ID alone cannot distinguish a restart or a switch away and back.
+  const sessionEpoch = useRef(0);
+  const invalidatePendingTurns = () => {
+    sessionEpoch.current += 1;
+    setIsSending(false);
+    setIsDemoRunning(false);
+    setJoltActive(false);
+  };
+
   const switchCase = (nextCaseId: string) => {
+    invalidatePendingTurns();
     stopSpeech();
     const nextCase = getCaseById(nextCaseId);
     setActiveCaseId(nextCase.id);
@@ -258,6 +269,7 @@ export default function App() {
   };
 
   const resetCase = () => {
+    invalidatePendingTurns();
     stopSpeech();
     const fresh = createFreshSession(caseData);
     setSession(fresh);
@@ -325,6 +337,7 @@ export default function App() {
 
     if (!composedMessage) return;
 
+    const epoch = sessionEpoch.current;
     const nextTurn = session.turn + 1;
     setIsSending(true);
     setInputText('');
@@ -370,6 +383,7 @@ export default function App() {
       serverLlmAvailable,
     });
 
+    if (sessionEpoch.current !== epoch) return;
     const appendedEntries: DialogueEntry[] = [];
     if (result.fractureTriggered && result.fractureHeadline) {
       playPulseTone('fracture', muted);
@@ -475,6 +489,7 @@ export default function App() {
 
   const handleRunJudgeDemo = async () => {
     if (isDemoRunning || isSending) return;
+    const epoch = sessionEpoch.current;
     setIsDemoRunning(true);
     setCenterView('transcript');
     // Reset current case cleanly so demo walkthrough is 100% deterministic and dramatic
@@ -485,6 +500,7 @@ export default function App() {
 
     const wait = (ms: number) => new Promise((r) => window.setTimeout(r, ms));
     await wait(350);
+    if (sessionEpoch.current !== epoch) return;
 
     // Step 1: Query default suspect's opening clue to generate a cross-examination quote
     const s1 = getSuspect(caseData, caseData.defaultSuspectId);
@@ -510,6 +526,7 @@ export default function App() {
       serverLlmAvailable: false,
     });
 
+    if (sessionEpoch.current !== epoch) return;
     const pin1: PinnedQuote | null = r1.pinnableQuote
       ? {
           id: `demo-pin-${Date.now()}`,
@@ -582,6 +599,7 @@ export default function App() {
     playPulseTone('fracture', muted);
     setSpikeKey((k) => k + 1);
     await wait(1100);
+    if (sessionEpoch.current !== epoch) return;
 
     // Step 2: Switch to contradicted suspect and slam the pinned quote to trigger cross-examination fracture!
     if (pin1?.contradictsSuspect) {
@@ -603,6 +621,7 @@ export default function App() {
         serverLlmAvailable: false,
       });
 
+      if (sessionEpoch.current !== epoch) return;
       const pin2: PinnedQuote | null = r2.pinnableQuote
         ? {
             id: `demo-pin2-${Date.now()}`,
